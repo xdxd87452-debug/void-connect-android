@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+ backup and device-transfer rules. Session and authentication
+     storage exclusions are explicit in both sections. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="void_secure_prefs.xml" />
+        <exclude domain="sharedpref" path="FlutterSecureStorage.xml" />
+        <exclude domain="database" path="void_auth" />
+        <exclude domain="database" path="void_session" />
+        <exclude domain="root" path="void_secure_storage" />
+        <exclude domain="external" path="void_secure_storage" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="void_secure_prefs.xml" />
+        <exclude domain="sharedpref" path="FlutterSecureStorage.xml" />
+        <exclude domain="database" path="void_auth" />
+        <exclude domain="database" path="void_session" />
+        <exclude domain="root" path="void_secure_storage" />
+        <exclude domain="external" path="void_secure_storage" />
+    </device-transfer>
+</data-extraction-rules>

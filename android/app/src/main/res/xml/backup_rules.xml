@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Legacy cloud-backup rules for API <= 30. Sensitive session/authentication
+     storage is explicitly excluded. Gate 1 stores no real credentials. -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="void_secure_prefs.xml" />
+    <exclude domain="sharedpref" path="FlutterSecureStorage.xml" />
+    <exclude domain="database" path="void_auth" />
+    <exclude domain="database" path="void_session" />
+    <exclude domain="root" path="void_secure_storage" />
+    <exclude domain="external" path="void_secure_storage" />
+</full-backup-content>
