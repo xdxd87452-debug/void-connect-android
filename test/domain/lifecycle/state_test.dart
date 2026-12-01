@@ -369,7 +369,7 @@ void main() {
     final result = await refundLine(repo, created.payment.id, '40000');
     expect(result.refund.totalCommissionReversedMinor, '4000');
     expect(created.assessment.commissionStatus, 'PARTIALLY_REVERSED');
-    expect(computeAdminMetrics(repo.snapshot).outstandingReceivables, '9333');
+    expect(computeAdminMetrics(repo.snapshot, currencyCode: 'VND').outstandingReceivables, '9333');
     final invoice = await repo.generateInvoice('biz-kanso', [
       created.assessment.id,
     ]);
@@ -441,7 +441,7 @@ void main() {
       result.creditNote!.journalId!,
     )!;
     expect(creditJournal.mark, 'SIMULATED_DEMO_ONLY');
-    final metrics = computeAdminMetrics(repo.snapshot);
+    final metrics = computeAdminMetrics(repo.snapshot, currencyCode: 'VND');
     expect(metrics.commissionReversed, '3000');
     expect(
       metrics.openMerchantCreditsMinor,
@@ -615,11 +615,11 @@ void main() {
       intentKey: 'mode2-admin-accrued-partial',
     );
     await refundLine(repo, created.payment.id, '40000');
-    final before = computeAdminMetrics(repo.snapshot);
+    final before = computeAdminMetrics(repo.snapshot, currencyCode: 'VND');
     expect(before.commissionAccrued, '9333');
     expect(before.netReceivableExposureMinor, '9333');
     await repo.generateInvoice('biz-kanso', [created.assessment.id]);
-    final after = computeAdminMetrics(repo.snapshot);
+    final after = computeAdminMetrics(repo.snapshot, currencyCode: 'VND');
     expect(after.commissionAccrued, '3333');
     expect(after.netReceivableExposureMinor, '9333');
   });
@@ -685,7 +685,7 @@ void main() {
     );
     expect(otherInvoice.amountDueMinor, '9333');
     expect(result.creditNote!.status, 'OPEN');
-    final metrics = computeAdminMetrics(repo.snapshot);
+    final metrics = computeAdminMetrics(repo.snapshot, currencyCode: 'VND');
     expect(metrics.openMerchantCreditsMinor, '3000');
     expect(metrics.grossReceivablesMinor, '9333');
     expect(metrics.netReceivableExposureMinor, '9333');
@@ -865,7 +865,7 @@ void main() {
       findById(state.commissionAssessments, 'assessment-243')!.commissionStatus,
       'PAID',
     );
-    final metrics = computeAdminMetrics(state);
+    final metrics = computeAdminMetrics(state, currencyCode: 'VND');
     expect(metrics.netReceivableExposureMinor, '3333');
     expect(metrics.commissionAwaitingSplit, '10800');
     expect(metrics.reconciliationCount, 1);

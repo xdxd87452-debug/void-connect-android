@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:void_connect/domain/accounting/fee_policy.dart';
 import 'package:void_connect/domain/entities/intents.dart';
 import 'package:void_connect/domain/enums/enums.dart';
+import 'package:void_connect/repositories/interfaces/app_repository.dart';
 import 'package:void_connect/repositories/mock/mock_repository.dart';
 import 'package:void_connect/services/logging/redacted_logger.dart';
 import 'package:void_connect/state/view_models/metrics.dart';
@@ -132,49 +133,36 @@ void main() {
     );
   });
 
-  test('idempotency is isolated by actor and business', () async {
+  test('idempotency namespaces isolate actor and business', () async {
     final repo = MockAppRepository();
-    await repo.submitMerchantAttestedSale(
-      MerchantAttestedSaleIntent(
-        idempotencyKey: 'shared-key',
-        businessId: 'biz-kanso',
-        memberId: 'mem-alex',
-        amountMinor: '100000',
-        reference: 'alex kanso',
-      ),
-    );
-    await expectLater(
-      repo.submitMerchantAttestedSale(
-        MerchantAttestedSaleIntent(
-          idempotencyKey: 'shared-key',
-          businessId: 'biz-kanso',
-          memberId: 'mem-maya',
-          amountMinor: '100000',
-          reference: 'alex kanso',
-        ),
-      ),
-      throwsA(
-        predicate<Object?>(
-          (e) => e.toString().contains('IDEMPOTENCY_CONFLICT'),
-        ),
-      ),
-    );
-    await expectLater(
-      repo.submitMerchantAttestedSale(
-        MerchantAttestedSaleIntent(
-          idempotencyKey: 'shared-key',
-          businessId: 'biz-northstar',
-          memberId: 'mem-alex',
-          amountMinor: '100000',
-          reference: 'alex kanso',
-        ),
-      ),
-      throwsA(
-        predicate<Object?>(
-          (e) => e.toString().contains('IDEMPOTENCY_CONFLICT'),
-        ),
-      ),
-    );
+    final ordersBefore = repo.snapshot.orders.length;
+    Future<TransactionResult> sell(String businessId, String memberId) =>
+        repo.submitMerchantAttestedSale(
+          MerchantAttestedSaleIntent(
+            idempotencyKey: 'shared-key',
+            businessId: businessId,
+            memberId: memberId,
+            amountMinor: '100000',
+            reference: 'alex kanso',
+          ),
+        );
+
+    final alexKanso = await sell('biz-kanso', 'mem-alex');
+    // Same key, different actor: a separate namespace, so an independent sale
+    // rather than a conflict. One party can never pre-claim another's key.
+    final mayaKanso = await sell('biz-kanso', 'mem-maya');
+    // Same key, different business: likewise independent.
+    final alexNorthstar = await sell('biz-northstar', 'mem-alex');
+
+    expect(alexKanso.order!.id, isNot(mayaKanso.order!.id));
+    expect(alexKanso.order!.id, isNot(alexNorthstar.order!.id));
+    expect(repo.snapshot.orders.length, ordersBefore + 3);
+
+    // Within a single namespace the same key and payload still replays.
+    final replay = await sell('biz-kanso', 'mem-alex');
+    expect(replay.reused, isTrue);
+    expect(replay.order!.id, alexKanso.order!.id);
+    expect(repo.snapshot.orders.length, ordersBefore + 3);
   });
 
   test('unauthorized and duplicate settlement events are rejected', () async {
@@ -231,14 +219,14 @@ void main() {
       expect(
         () => RedactedLogger.info(
           DemoLogEvent.qrVerified,
-          fields: {'reasonCode': value},
+          LogFields().reasonCode(value),
         ),
         throwsA(isA<ArgumentError>()),
       );
     }
     RedactedLogger.info(
       DemoLogEvent.qrVerified,
-      fields: {'reasonCode': 'MEMBERSHIP_EXPIRED', 'currencyCode': 'VND'},
+      LogFields().reasonCode('MEMBERSHIP_EXPIRED').currency('VND'),
     );
     final rendered = RedactedLogger.renderedEntries();
     for (final value in sensitive) {
@@ -315,7 +303,9 @@ void main() {
       repo.redeemBenefit(
         tokenId: 'vq_7f3a91c2d84e6b05e91a',
         businessId: 'biz-kanso',
+        offerId: 'offer-kanso-plus',
         redemptionReference: 'stale-verification',
+        idempotencyKey: 'stale-verification-key',
       ),
       throwsA(isA<StateError>()),
     );

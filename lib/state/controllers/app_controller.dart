@@ -119,12 +119,16 @@ class AppController extends ChangeNotifier {
   Future<String?> redeemBenefit({
     required String tokenId,
     required String businessId,
+    required String offerId,
     required String redemptionReference,
+    required String idempotencyKey,
   }) => _run(
     () => repository.redeemBenefit(
       tokenId: tokenId,
       businessId: businessId,
+      offerId: offerId,
       redemptionReference: redemptionReference,
+      idempotencyKey: idempotencyKey,
     ),
     'Benefit redeemed once against the unique reference',
   );

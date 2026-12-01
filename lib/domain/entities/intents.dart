@@ -1,7 +1,17 @@
+import 'dart:convert';
+
 /// Untrusted client intents. These contain references and quantities only —
 /// never prices, commission rates, fee bearers, settlement amounts or statuses.
+///
+/// Gate 1 identifiers (`memberId`, `businessId`) are simulation metadata, not
+/// authorization controls. Gate 2 must derive the real actor from authenticated
+/// server identity.
 
-enum RequestOperation { catalogCheckout, merchantAttestedSale }
+enum RequestOperation {
+  catalogCheckout,
+  merchantAttestedSale,
+  benefitRedemption,
+}
 
 class CatalogLineIntent {
   const CatalogLineIntent({
@@ -50,36 +60,74 @@ class MerchantAttestedSaleIntent {
   final String? currencyCode;
 }
 
-/// Canonical, deterministic fingerprint of caller-controlled intent fields.
-/// Authoritative resolved values are deliberately excluded.
-String intentFingerprint({
-  required RequestOperation operation,
-  required String actorKey,
-  required String businessId,
-  required String idempotencyKey,
-  String lines = '',
-  String? offerId,
-  String? currencyAssertion,
-}) {
-  final normalizedOffer = offerId ?? '';
-  final normalizedCurrency = currencyAssertion ?? '';
-  return [
-    operation.name,
-    actorKey,
-    businessId,
-    idempotencyKey,
-    lines,
-    normalizedOffer,
-    normalizedCurrency,
-    '', // existingOrderId is handled separately in the repository gate
-  ].join('|');
+/// Deterministic canonical JSON for a fingerprint payload.
+///
+/// Maps are emitted with keys sorted by name; list order is preserved because
+/// list position is meaningful in the payload that carries it (catalog lines
+/// are pre-sorted by the caller of this helper). No delimiter is ever joined by
+/// hand, so a value containing `|` or `,` cannot collide with a neighbouring
+/// field.
+String canonicalFingerprint(Object? value) {
+  if (value is Map) {
+    final entries = value.entries
+        .map((e) => MapEntry(e.key.toString(), e.value))
+        .toList()
+      ..sort((a, b) => a.key.compareTo(b.key));
+    final buffer = StringBuffer('{');
+    for (var i = 0; i < entries.length; i++) {
+      if (i > 0) buffer.write(',');
+      buffer
+        ..write(jsonEncode(entries[i].key))
+        ..write(':')
+        ..write(canonicalFingerprint(entries[i].value));
+    }
+    buffer.write('}');
+    return buffer.toString();
+  }
+  if (value is List) {
+    return '[${value.map(canonicalFingerprint).join(',')}]';
+  }
+  return jsonEncode(value);
 }
 
-String catalogIntentLines(CatalogCheckoutIntent intent) {
-  final normalized =
-      intent.lines.map((l) => '${l.catalogItemId}x${l.quantity}').toList()
-        ..sort();
-  return normalized.join(',');
+/// Fingerprint of the caller-controlled payload only.
+///
+/// Operation, business, actor and idempotency key are *not* included: they form
+/// the idempotency namespace, so folding them in here would duplicate the
+/// isolation guarantee and hide a namespace bug behind a fingerprint mismatch.
+/// Authoritative resolved values (prices, rates, fee bearers) are deliberately
+/// excluded — they are derived server-side, never asserted by the caller.
+String intentFingerprint(Map<String, Object?> payload) =>
+    canonicalFingerprint(payload);
+
+/// Canonical catalog lines: duplicates are rejected, then lines are ordered by
+/// `catalogItemId` so two intents that describe the same basket in a different
+/// order fingerprint identically.
+///
+/// Note on ordering: the repository still materialises order items in the
+/// caller's supplied order. That is safe because a replay returns the stored
+/// completed result instead of re-materialising anything, and because duplicate
+/// item references are rejected before either path runs.
+List<Map<String, Object?>> catalogIntentLines(CatalogCheckoutIntent intent) {
+  final seen = <String>{};
+  final lines = <Map<String, Object?>>[];
+  for (final line in intent.lines) {
+    if (!seen.add(line.catalogItemId)) {
+      throw ArgumentError(
+        'Duplicate catalog item in intent: ${line.catalogItemId}',
+      );
+    }
+    lines.add(<String, Object?>{
+      'catalogItemId': line.catalogItemId,
+      'quantity': line.quantity,
+    });
+  }
+  lines.sort(
+    (a, b) => (a['catalogItemId'] as String).compareTo(
+      b['catalogItemId'] as String,
+    ),
+  );
+  return lines;
 }
 
 class QrVerificationResult {

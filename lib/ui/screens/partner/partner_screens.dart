@@ -7,6 +7,7 @@ import '../../../domain/entities/entities.dart';
 import '../../../domain/entities/intents.dart';
 import '../../../domain/entitlements/entitlement.dart';
 import '../../../repositories/interfaces/app_repository.dart';
+import '../../../services/logging/redacted_logger.dart';
 import '../../../state/controllers/app_controller.dart';
 import '../../../state/view_models/metrics.dart';
 import '../../widgets/common.dart';
@@ -54,24 +55,39 @@ class PartnerDashboardScreen extends StatelessWidget {
           ),
           MetricCard(
             label: 'Gross volume',
-            value: formatMoney(metrics.grossVolume),
+            value: formatMoney(
+              metrics.grossVolume,
+              CurrencyConfig.of(business.currencyCode),
+            ),
             accent: true,
           ),
           MetricCard(
             label: 'Mode 2 accrued',
-            value: formatMoney(metrics.mode2Accrued),
+            value: formatMoney(
+              metrics.mode2Accrued,
+              CurrencyConfig.of(business.currencyCode),
+            ),
           ),
           MetricCard(
             label: 'Mode 2 invoiced / owed',
-            value: formatMoney(metrics.mode2Invoiced),
+            value: formatMoney(
+              metrics.mode2Invoiced,
+              CurrencyConfig.of(business.currencyCode),
+            ),
           ),
           MetricCard(
             label: 'Mode 1 settled net',
-            value: formatMoney(metrics.mode1SettledMerchantNet),
+            value: formatMoney(
+              metrics.mode1SettledMerchantNet,
+              CurrencyConfig.of(business.currencyCode),
+            ),
           ),
           MetricCard(
             label: 'Mode 1 pending',
-            value: formatMoney(metrics.mode1PendingAllocations),
+            value: formatMoney(
+              metrics.mode1PendingAllocations,
+              CurrencyConfig.of(business.currencyCode),
+            ),
           ),
         ]),
         const SizedBox(height: 14),
@@ -85,7 +101,14 @@ class PartnerDashboardScreen extends StatelessWidget {
             ),
             InfoRow(
               'Open merchant credits',
-              formatMoney(openCreditBalance(state, businessId: business.id)),
+              formatMoney(
+                openCreditBalance(
+                  state,
+                  businessId: business.id,
+                  currencyCode: business.currencyCode,
+                ),
+                CurrencyConfig.of(business.currencyCode),
+              ),
             ),
             const InfoRow(
               'Verification',
@@ -374,6 +397,7 @@ class _QuickChargeScreenState extends State<QuickChargeScreen> {
                           BigInt.parse(rate) ~/
                           BigInt.from(10000))
                       .toString(),
+                  CurrencyConfig.of(business.currencyCode),
                 ),
               ),
               InfoRow(
@@ -426,9 +450,26 @@ class _QuickChargeScreenState extends State<QuickChargeScreen> {
                 if (context.mounted) {
                   _showReceipt(context, result.order, result.payment);
                 }
-              } catch (_) {}
+              } catch (_) {
+                // The controller has already published a typed message that the
+                // shell renders. Record the rejection as a closed-allowlist
+                // event so it is never silent and no free-form text is logged.
+                RedactedLogger.info(
+                  DemoLogEvent.clientActionRejected,
+                  LogFields()
+                      .operation('DEMO_CAPTURE')
+                      .outcome('REJECTED')
+                      .currency(business.currencyCode),
+                );
+              }
             },
             child: const Text('Capture simulated payment'),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Demo-only action: records a local simulated capture. No payment '
+            'provider is contacted and no money moves.',
+            style: TextStyle(color: AppTheme.muted, fontSize: 11),
           ),
         ],
       ),
@@ -459,11 +500,23 @@ class _QuickChargeScreenState extends State<QuickChargeScreen> {
               order?.displayId ?? '—',
               style: const TextStyle(color: Colors.white, fontSize: 20),
             ),
-            InfoRow('Payable', formatMoney(order?.customerPayableMinor ?? '0')),
+            InfoRow(
+              'Payable',
+              formatMoney(
+                order?.customerPayableMinor ?? '0',
+                CurrencyConfig.of(
+                  order?.currencyCode ?? CurrencyConfig.vnd.code,
+                ),
+              ),
+            ),
             InfoRow('Mode', payment?.paymentMode.replaceAll('_', ' ') ?? '—'),
             InfoRow(
               'Verification',
               payment?.verificationLevel.replaceAll('_', ' ') ?? '—',
+            ),
+            InfoRow(
+              'Capture provenance',
+              payment?.captureSource.name.replaceAll('_', ' ') ?? '—',
             ),
             const SizedBox(height: 10),
             const Text(
@@ -586,7 +639,7 @@ class _PartnerTransactionsScreenState extends State<PartnerTransactionsScreen> {
               child: ListTile(
                 contentPadding: const EdgeInsets.all(14),
                 title: Text(
-                  '${o.displayId} · ${formatMoney(o.customerPayableMinor)}',
+                  '${o.displayId} · ${formatMoney(o.customerPayableMinor, CurrencyConfig.of(o.currencyCode))}',
                   style: const TextStyle(color: Colors.white),
                 ),
                 subtitle: Wrap(

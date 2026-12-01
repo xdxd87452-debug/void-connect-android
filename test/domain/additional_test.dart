@@ -63,7 +63,7 @@ void main() {
   test('currency precision supports nonzero fraction digits but VND is the only enabled currency', () {
     expect(formatMoney('1234', CurrencyConfig.testUsd), '\$12.34');
     expect(formatMoney('1', CurrencyConfig.testUsd), '\$0.01');
-    expect(formatMoney('100000'), '₫100,000');
+    expect(formatMoney('100000', CurrencyConfig.vnd), '₫100,000');
     expect(CurrencyConfig.vnd.fractionDigits, 0);
     expect(CurrencyConfig.testUsd.enabled, isFalse);
     expect(CurrencyConfig.isEnabled('VND'), isTrue);
@@ -384,7 +384,9 @@ void main() {
       repo.redeemBenefit(
         tokenId: 'vq_2b8e54a9c1f0736de5aa',
         businessId: 'biz-kanso',
+        offerId: 'offer-kanso-plus',
         redemptionReference: 'redeem-jordan',
+        idempotencyKey: 'redeem-jordan-key',
       ),
       throwsA(isA<StateError>()),
     );
@@ -396,13 +398,19 @@ void main() {
     await repo.redeemBenefit(
       tokenId: 'vq_7f3a91c2d84e6b05e91a',
       businessId: 'biz-kanso',
+      offerId: 'offer-kanso-plus',
       redemptionReference: 'redeem-alex',
+      idempotencyKey: 'redeem-alex-key',
     );
+    // A *different* idempotency key cannot reuse an already-successful
+    // reference: reference uniqueness is independent of the key.
     await expectLater(
       repo.redeemBenefit(
         tokenId: 'vq_7f3a91c2d84e6b05e91a',
         businessId: 'biz-kanso',
+        offerId: 'offer-kanso-plus',
         redemptionReference: 'redeem-alex',
+        idempotencyKey: 'redeem-alex-key-retry',
       ),
       throwsA(isA<StateError>()),
     );
@@ -420,16 +428,33 @@ void main() {
       final result = await refund(repo, first.payment.id, '30000');
       result.creditNote!.currencyCode = 'USD';
       await mode2(repo, 'metrics-isolation-second');
-      final metrics = computeAdminMetrics(repo.snapshot);
-      expect(metrics.openMerchantCreditsMinor, '3000');
-      expect(metrics.grossReceivablesMinor, '13333');
-      expect(metrics.netReceivableExposureMinor, '13333');
+
+      // R-02: each currency is reported on its own. A USD credit must never be
+      // added to a VND receivable, and it stays visible in the USD bucket.
+      final vnd = computeAdminMetrics(repo.snapshot, currencyCode: 'VND');
+      expect(vnd.grossReceivablesMinor, '13333');
+      expect(vnd.netReceivableExposureMinor, '13333');
       expect(
-        metrics.residualCreditLiabilityMinor,
-        '3000',
-        reason:
-            'a USD credit with no VND receivable remains visible as liability',
+        vnd.openMerchantCreditsMinor,
+        '0',
+        reason: 'a USD credit is not a VND credit',
       );
+      expect(vnd.residualCreditLiabilityMinor, '0');
+
+      final usd = computeAdminMetrics(repo.snapshot, currencyCode: 'USD');
+      expect(usd.openMerchantCreditsMinor, '3000');
+      expect(usd.grossReceivablesMinor, '0');
+      expect(usd.netReceivableExposureMinor, '0');
+      expect(
+        usd.residualCreditLiabilityMinor,
+        '3000',
+        reason: 'a USD credit with no USD receivable remains a USD liability',
+      );
+
+      final report = computeAdminReport(repo.snapshot);
+      expect(report.currencies, containsAll(<String>['USD', 'VND']));
+      expect(report['USD'].openMerchantCreditsMinor, '3000');
+      expect(report['VND'].openMerchantCreditsMinor, '0');
     },
   );
 }

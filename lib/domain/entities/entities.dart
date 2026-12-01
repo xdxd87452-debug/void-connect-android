@@ -177,6 +177,7 @@ class MemberOffer {
     required this.discountValueMinor,
     required this.quickChargeEligible,
     required this.label,
+    required this.maxRedemptionsPerMember,
   });
   final String id;
   final String businessId;
@@ -187,6 +188,35 @@ class MemberOffer {
   String discountValueMinor;
   final bool quickChargeEligible;
   final String label;
+
+  /// Offer-scoped allowance per member. `null` means unlimited, which is how
+  /// every seeded Gate 1 offer is configured; an admin may set a limit through
+  /// [AppRepository.updateOffer].
+  int? maxRedemptionsPerMember;
+}
+
+/// Durable record of one benefit redemption attempt. Rejected attempts are
+/// retained for inspection but never consume an allowance or reserve the
+/// reference.
+class BenefitRedemption {
+  BenefitRedemption({
+    required this.id,
+    required this.businessId,
+    required this.memberId,
+    required this.offerId,
+    required this.reference,
+    required this.idempotencyKey,
+    required this.outcome,
+    required this.createdAt,
+  });
+  final String id;
+  final String businessId;
+  final String memberId;
+  final String offerId;
+  final String reference;
+  final String idempotencyKey;
+  final RedemptionOutcome outcome;
+  final String createdAt;
 }
 
 class Order {
@@ -318,6 +348,7 @@ class Payment {
     this.currencyCode = 'VND',
     this.failureReason,
     this.refundId,
+    required this.captureSource,
   });
   final String id;
   final String orderId;
@@ -325,7 +356,9 @@ class Payment {
   final String amountMinor;
   final String providerFeeMinor;
   final String providerFeeBearer;
-  final String verificationLevel;
+  /// Verification label. Mutable only through the guarded demo provider-event
+  /// path, which never touches historical rows.
+  String verificationLevel;
   String paymentStatus;
   final String originalRefundableMinor;
   String cumulativeRefundedMinor;
@@ -334,6 +367,11 @@ class Payment {
   final String currencyCode;
   final String? failureReason;
   String? refundId;
+
+  /// Where this record's captured state came from. Required so provenance can
+  /// never be implied by a default value. Mutable only through the guarded
+  /// demo provider-event path, which refuses to rewrite historical rows.
+  CaptureSource captureSource;
 }
 
 class PaymentAllocation {
@@ -380,21 +418,35 @@ class PaymentAttempt {
   final String? reason;
 }
 
+/// One idempotency claim, keyed by canonical namespace rather than by the raw
+/// caller key. Claim state and completed result are deliberately separate:
+/// a `CLAIMED` record carries no result and must never be replayed.
 class IdempotencyRecord {
   IdempotencyRecord({
+    required this.namespace,
+    required this.operation,
     required this.status,
-    required this.orderId,
-    required this.paymentId,
+    required this.fingerprint,
     required this.createdAt,
-    this.fingerprint,
+    this.orderId,
+    this.paymentId,
     this.assessmentId,
+    this.resultRef,
+    this.completedAt,
   });
-  final String status;
-  final String orderId;
-  final String? paymentId;
+  final String namespace;
+  final String operation;
+  IdempotencyStatus status;
+  final String fingerprint;
   final String createdAt;
-  String? fingerprint;
+  String? orderId;
+  String? paymentId;
   String? assessmentId;
+
+  /// Result identifier for operations that produce no transaction — currently
+  /// the [BenefitRedemption] id. Null for checkout operations.
+  String? resultRef;
+  String? completedAt;
 }
 
 class CommissionAssessment {
@@ -662,6 +714,7 @@ class AppState {
     required this.merchantInvoices,
     required this.invoiceAdjustments,
     required this.merchantCreditNotes,
+    required this.benefitRedemptions,
     required this.refunds,
     required this.refundLineAllocations,
     required this.ledgerJournals,
@@ -693,6 +746,7 @@ class AppState {
   final List<MerchantInvoice> merchantInvoices;
   final List<InvoiceAdjustment> invoiceAdjustments;
   final List<MerchantCreditNote> merchantCreditNotes;
+  final List<BenefitRedemption> benefitRedemptions;
   final List<Refund> refunds;
   final List<RefundLineAllocation> refundLineAllocations;
   final List<LedgerJournal> ledgerJournals;

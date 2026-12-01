@@ -23,10 +23,16 @@ abstract class AppRepository {
     required String tokenId,
     String? operatorBusinessId,
   });
+  /// Redeems one offer for one member. The offer is identified explicitly so
+  /// the offer-scoped allowance can be enforced; the reference is the merchant
+  /// receipt and may back at most one successful redemption; the idempotency
+  /// key makes a retry replay instead of double-redeeming.
   Future<String?> redeemBenefit({
     required String tokenId,
     required String businessId,
+    required String offerId,
     required String redemptionReference,
+    required String idempotencyKey,
   });
 
   // Configuration
