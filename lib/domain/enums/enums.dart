@@ -7,7 +7,7 @@ enum MembershipStatus { ACTIVE, EXPIRED, REVOKED, PENDING }
 
 enum CardStatus { ACTIVE, REVOKED }
 
-enum TokenStatus { ACTIVE, REVOKED }
+enum TokenStatus { ACTIVE, EXPIRED, REVOKED }
 
 enum BusinessStatus { APPROVED, PENDING, REJECTED, SUSPENDED }
 

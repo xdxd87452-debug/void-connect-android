@@ -90,6 +90,7 @@ class QrToken {
     required this.status,
     required this.issuedAt,
     this.revokedAt,
+    this.expiresAt,
   });
   final String id;
   final String tokenId;
@@ -97,6 +98,7 @@ class QrToken {
   String status;
   final String issuedAt;
   String? revokedAt;
+  String? expiresAt;
 }
 
 class BusinessCategory {
@@ -128,12 +130,14 @@ class Business {
     required this.appliedAt,
     required this.reviewedAt,
     this.currencyCode = 'VND',
+    this.partnerFeeBearerPolicy,
   });
   final String id;
   final String name;
   String status;
   final String businessCategoryId;
   String? customCommissionRateBps;
+  String? partnerFeeBearerPolicy;
   final String description;
   final List<String> locations;
   final String appliedAt;
@@ -382,11 +386,15 @@ class IdempotencyRecord {
     required this.orderId,
     required this.paymentId,
     required this.createdAt,
+    this.fingerprint,
+    this.assessmentId,
   });
   final String status;
   final String orderId;
   final String? paymentId;
   final String createdAt;
+  String? fingerprint;
+  String? assessmentId;
 }
 
 class CommissionAssessment {

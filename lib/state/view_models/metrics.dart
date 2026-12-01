@@ -44,12 +44,17 @@ Map<String, String> assessmentSummary(AppState state, CommissionAssessment? a) {
   };
 }
 
-String openCreditBalance(AppState state, {String? businessId}) => sumMinor(
+String openCreditBalance(
+  AppState state, {
+  String? businessId,
+  String? currencyCode,
+}) => sumMinor(
   state.merchantCreditNotes
       .where(
         (n) =>
             n.status == 'OPEN' &&
-            (businessId == null || n.businessId == businessId),
+            (businessId == null || n.businessId == businessId) &&
+            (currencyCode == null || n.currencyCode == currencyCode),
       )
       .map((n) => n.remainingAmountMinor),
 );
@@ -68,6 +73,10 @@ class AdminMetrics {
     required this.commissionAwaitingSplit,
     required this.grossReceivables,
     required this.outstandingReceivables,
+    required this.grossReceivablesMinor,
+    required this.openMerchantCreditsMinor,
+    required this.netReceivableExposureMinor,
+    required this.residualCreditLiabilityMinor,
     required this.reconciliationCount,
   });
 
@@ -83,6 +92,10 @@ class AdminMetrics {
   final String commissionAwaitingSplit;
   final String grossReceivables;
   final String outstandingReceivables;
+  final String grossReceivablesMinor;
+  final String openMerchantCreditsMinor;
+  final String netReceivableExposureMinor;
+  final String residualCreditLiabilityMinor;
   final int reconciliationCount;
 }
 
@@ -127,28 +140,55 @@ AdminMetrics computeAdminMetrics(AppState state) {
   final openInvoices = state.merchantInvoices
       .where((i) => ['ISSUED', 'ADJUSTED'].contains(i.invoiceStatus))
       .toList();
-  final businessIds = <String>{
-    ...uninvoiced.map((a) => a.businessId),
-    ...openInvoices.map((i) => i.businessId),
+  final exposureKeys = <({String businessId, String currencyCode})>{
+    ...uninvoiced.map(
+      (a) => (businessId: a.businessId, currencyCode: a.currencyCode),
+    ),
+    ...openInvoices.map(
+      (i) => (businessId: i.businessId, currencyCode: i.currencyCode),
+    ),
+    ...state.merchantCreditNotes
+        .where((n) => n.status == 'OPEN')
+        .map((n) => (businessId: n.businessId, currencyCode: n.currencyCode)),
   };
   var gross = BigInt.zero;
   var net = BigInt.zero;
-  for (final businessId in businessIds) {
+  var openCredits = BigInt.zero;
+  var residualCredit = BigInt.zero;
+  for (final key in exposureKeys) {
     final uninvoicedForBusiness = sumMinor(
       uninvoiced
-          .where((a) => a.businessId == businessId)
+          .where(
+            (a) =>
+                a.businessId == key.businessId &&
+                a.currencyCode == key.currencyCode,
+          )
           .map((a) => assessmentSummary(state, a)['remaining']!),
     );
     final dueForBusiness = sumMinor(
       openInvoices
-          .where((i) => i.businessId == businessId)
+          .where(
+            (i) =>
+                i.businessId == key.businessId &&
+                i.currencyCode == key.currencyCode,
+          )
           .map((i) => i.amountDueMinor),
     );
     final grossForBusiness =
         toMinor(uninvoicedForBusiness) + toMinor(dueForBusiness);
-    final credit = toMinor(openCreditBalance(state, businessId: businessId));
+    final credit = toMinor(
+      openCreditBalance(
+        state,
+        businessId: key.businessId,
+        currencyCode: key.currencyCode,
+      ),
+    );
     gross += grossForBusiness;
+    openCredits += credit;
     net += grossForBusiness > credit ? grossForBusiness - credit : BigInt.zero;
+    residualCredit += credit > grossForBusiness
+        ? credit - grossForBusiness
+        : BigInt.zero;
   }
 
   final paidInvoices = state.merchantInvoices
@@ -198,6 +238,10 @@ AdminMetrics computeAdminMetrics(AppState state) {
     commissionAwaitingSplit: awaitingSplit,
     grossReceivables: gross.toString(),
     outstandingReceivables: net.toString(),
+    grossReceivablesMinor: gross.toString(),
+    openMerchantCreditsMinor: openCredits.toString(),
+    netReceivableExposureMinor: net.toString(),
+    residualCreditLiabilityMinor: residualCredit.toString(),
     reconciliationCount: reconciliation,
   );
 }

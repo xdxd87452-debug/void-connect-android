@@ -44,17 +44,23 @@ class AdminOverviewScreen extends StatelessWidget {
             label: 'Awaiting split',
             value: formatMoney(m.commissionAwaitingSplit),
           ),
+          MetricCard(label: 'Gross volume', value: formatMoney(m.gmv)),
           MetricCard(
             label: 'Gross receivables',
-            value: formatMoney(m.grossReceivables),
+            value: formatMoney(m.grossReceivablesMinor),
+            accent: true,
           ),
           MetricCard(
             label: 'Open merchant credits',
-            value: formatMoney(m.merchantCreditBalance),
+            value: formatMoney(m.openMerchantCreditsMinor),
           ),
           MetricCard(
-            label: 'Net outstanding',
-            value: formatMoney(m.outstandingReceivables),
+            label: 'Net exposure',
+            value: formatMoney(m.netReceivableExposureMinor),
+          ),
+          MetricCard(
+            label: 'Residual credit liability',
+            value: formatMoney(m.residualCreditLiabilityMinor),
           ),
           MetricCard(
             label: 'Reconciliation queue',

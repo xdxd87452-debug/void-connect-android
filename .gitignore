@@ -47,5 +47,10 @@ app.*.map.json
 # Local machine-specific Android SDK path
 /android/local.properties
 
+# Release signing credentials — never commit
+/android/key.properties
+**/*.jks
+**/*.keystore
+
 # Widget Preview related
 .widget_preview/

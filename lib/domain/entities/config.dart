@@ -13,7 +13,9 @@ class OperatingConfig {
     required this.paymentMethod,
     required this.commissionPolicy,
     String? globalDefaultRateBps,
-  }) : globalDefaultRateBps = globalDefaultRateBps ?? '1000';
+    String? globalFeeBearerPolicy,
+  }) : globalDefaultRateBps = globalDefaultRateBps ?? '1000',
+       globalFeeBearerPolicy = globalFeeBearerPolicy ?? 'UNSPECIFIED';
 
   final String countryCode;
   final CurrencyConfig currency;
@@ -24,6 +26,7 @@ class OperatingConfig {
   final String paymentMethod;
   final String commissionPolicy;
   String globalDefaultRateBps;
+  String globalFeeBearerPolicy;
 
   static OperatingConfig demo() => OperatingConfig(
     countryCode: 'UNSET',

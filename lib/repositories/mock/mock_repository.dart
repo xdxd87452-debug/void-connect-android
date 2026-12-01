@@ -1,24 +1,41 @@
+import '../../domain/accounting/fee_policy.dart';
 import '../../domain/accounting/journal.dart';
 import '../../domain/commission/commission.dart';
 import '../../domain/currency/currency.dart';
 import '../../domain/entities/entities.dart';
+import '../../domain/entities/intents.dart';
 import '../../domain/entitlements/entitlement.dart';
 import '../../domain/enums/enums.dart';
 import '../../domain/financial_engine/refund.dart';
+import '../../domain/lifecycle/invoice_eligibility.dart';
 import '../../domain/lifecycle/state_machine.dart';
 import '../../domain/validation/rate.dart';
+import '../../services/logging/redacted_logger.dart';
 import '../interfaces/app_repository.dart';
+import '../interfaces/lifecycle_intents.dart';
 import 'seed.dart';
 
 /// Deterministic in-memory mock. It is intentionally explicit that no database
 /// transaction, row lock, RLS policy or concurrency guarantee exists here.
-class MockAppRepository implements AppRepository {
+class MockAppRepository
+    implements
+        AppRepository,
+        ProviderEventRepository,
+        SystemSettlementRepository,
+        DemoLifecycleSimulator {
   MockAppRepository({AppState? initialState})
     : _state = initialState ?? createSeedState();
 
   AppState _state;
   int _tokenSequence = 0;
   final Set<String> _redemptionReferences = <String>{};
+  final Set<String> _processedRoutingEvents = <String>{};
+  final Set<String> _processedSettlementEvents = <String>{};
+  final List<Map<String, dynamic>> _operationalEvents =
+      <Map<String, dynamic>>[];
+
+  List<Map<String, dynamic>> get operationalEvents =>
+      List.unmodifiable(_operationalEvents);
 
   @override
   AppState get snapshot => _state;
@@ -144,6 +161,9 @@ class MockAppRepository implements AppRepository {
   Future<void> resetDemoData() async {
     _state = createSeedState();
     _redemptionReferences.clear();
+    _processedRoutingEvents.clear();
+    _processedSettlementEvents.clear();
+    _operationalEvents.clear();
     _tokenSequence = 0;
   }
 
@@ -260,43 +280,101 @@ class MockAppRepository implements AppRepository {
     membership.status = status;
   }
 
-  EntitlementSnapshot _entitlement(String memberId, {bool requirePos = false}) {
+  /// QR verification identifies a member only inside an active, approved
+  /// partner business context. It never consumes a benefit.
+  @override
+  Future<QrVerificationResult> verifyQrToken({
+    required String tokenId,
+    String? operatorBusinessId,
+  }) async {
+    final businessId = operatorBusinessId ?? _state.activeBusinessId;
+    final business = _byId(_state.businesses, businessId);
+    if (_state.activeRole != DemoRole.partner ||
+        business == null ||
+        business.status != 'APPROVED') {
+      throw StateError('Active approved partner business context required');
+    }
+    final token = _state.qrTokens.cast<QrToken?>().firstWhere(
+      (t) => t?.tokenId == tokenId,
+      orElse: () => null,
+    );
+    if (token == null) {
+      return const QrVerificationResult(
+        tokenValid: false,
+        identityVerified: false,
+        memberId: '',
+        memberNumber: '',
+        memberName: '',
+        membershipStatus: '',
+        cardStatus: '',
+        offersEligible: false,
+        reasons: ['QR token not found'],
+      );
+    }
+    final expired =
+        token.expiresAt != null && _now().compareTo(token.expiresAt!) >= 0;
+    final tokenValid = token.status == 'ACTIVE' && !expired;
+    final card = _byId(_state.membershipCards, token.cardId);
+    final memberId = card?.memberId ?? '';
     final member = _byId(_state.members, memberId);
-    final membership = _state.memberships.cast<Membership?>().firstWhere(
-      (m) => m?.memberId == memberId,
-      orElse: () => null,
+    final entitlement = verificationSnapshot(
+      _state,
+      memberId,
+      now: DateTime.utc(
+        DateTime.now().year,
+        DateTime.now().month,
+        DateTime.now().day,
+      ),
     );
-    final card = _state.membershipCards.cast<MembershipCard?>().firstWhere(
-      (c) => c?.memberId == memberId,
-      orElse: () => null,
+    RedactedLogger.info(
+      DemoLogEvent.qrVerified,
+      fields: {
+        'businessId': businessId,
+        'outcome': tokenValid ? 'TOKEN_VALID' : 'TOKEN_INVALID',
+      },
     );
-    final token = card == null
-        ? null
-        : _state.qrTokens.cast<QrToken?>().firstWhere(
-            (t) => t?.cardId == card.id && t?.status == 'ACTIVE',
-            orElse: () => null,
-          );
-    return evaluateEntitlement(
-      memberExists: member != null,
-      memberStatus: member?.status,
-      membershipStatus: membership?.status,
-      validFrom: membership?.validFrom,
-      validUntil: membership?.validUntil,
-      cardStatus: card?.status,
-      tokenStatus: token?.status,
-      requirePosVerification: requirePos,
+    return QrVerificationResult(
+      tokenValid: tokenValid,
+      identityVerified: tokenValid && member != null,
+      memberId: tokenValid ? memberId : '',
+      memberNumber: tokenValid ? (member?.memberNumber ?? '') : '',
+      memberName: tokenValid ? (member?.name ?? '') : '',
+      membershipStatus: entitlement.membershipActive ? 'ACTIVE' : 'INACTIVE',
+      cardStatus: entitlement.cardActive ? 'ACTIVE' : 'INACTIVE',
+      offersEligible: tokenValid && entitlement.offersEligible,
+      reasons: [
+        if (!tokenValid) ...['QR token not active'],
+        ...entitlement.reasons,
+      ],
     );
   }
 
-  /// Benefit redemption is a separate operation with a unique reference. A
-  /// verification scan alone never consumes the benefit.
+  /// Benefit redemption re-verifies the QR token and entitlement at the moment
+  /// of redemption; a prior successful scan is never sufficient.
   @override
   Future<String?> redeemBenefit({
-    required String memberId,
+    required String tokenId,
     required String businessId,
     required String redemptionReference,
   }) async {
-    final entitlement = _entitlement(memberId, requirePos: true);
+    final verification = await verifyQrToken(
+      tokenId: tokenId,
+      operatorBusinessId: businessId,
+    );
+    if (!verification.identityVerified) {
+      throw StateError(
+        'QR verification failed: ${verification.reasons.join(', ')}',
+      );
+    }
+    final entitlement = verificationSnapshot(
+      _state,
+      verification.memberId,
+      now: DateTime.utc(
+        DateTime.now().year,
+        DateTime.now().month,
+        DateTime.now().day,
+      ),
+    );
     if (!entitlement.offersEligible) {
       throw StateError(
         'Perk eligibility denied: ${entitlement.reasons.join(', ')}',
@@ -306,7 +384,22 @@ class MockAppRepository implements AppRepository {
       throw StateError('Duplicate benefit redemption reference');
     }
     _redemptionReferences.add(redemptionReference);
+    RedactedLogger.info(
+      DemoLogEvent.benefitRedeemed,
+      fields: {'businessId': businessId, 'outcome': 'REDEEMED'},
+    );
     return redemptionReference;
+  }
+
+  @override
+  Future<void> expireQrToken(String tokenId) async {
+    final token = _state.qrTokens.cast<QrToken?>().firstWhere(
+      (t) => t?.tokenId == tokenId,
+      orElse: () => null,
+    );
+    if (token == null) throw ArgumentError('QR token not found');
+    token.status = 'EXPIRED';
+    token.expiresAt = _now();
   }
 
   @override
@@ -315,6 +408,13 @@ class MockAppRepository implements AppRepository {
       rateBps,
       'global default rate',
     ).toString();
+  }
+
+  @override
+  Future<void> setGlobalFeeBearerPolicy(String policy) async {
+    _state.config.globalFeeBearerPolicy = resolveFeeBearerPolicy(
+      globalFeeBearerPolicy: policy,
+    );
   }
 
   @override
@@ -346,6 +446,12 @@ class MockAppRepository implements AppRepository {
     if (allowed['customCommissionRateBps'] != null) {
       business.customCommissionRateBps = allowed['customCommissionRateBps']
           ?.toString();
+    }
+    if (allowed.containsKey('partnerFeeBearerPolicy')) {
+      business.partnerFeeBearerPolicy = resolveFeeBearerPolicy(
+        partnerFeeBearerPolicy: allowed['partnerFeeBearerPolicy']?.toString(),
+        globalFeeBearerPolicy: _state.config.globalFeeBearerPolicy,
+      );
     }
   }
 
@@ -428,109 +534,146 @@ class MockAppRepository implements AppRepository {
   @override
   Future<void> clearCart() async => _state.cart = <CartEntry>[];
 
-  @override
-  Future<TransactionResult> submitTransaction({
-    String? intentKey,
-    String? existingOrderId,
-    String orderKind = 'CART',
-    String? memberId,
-    required String businessId,
-    String mode = 'MODE_1_SPLIT',
-    List<QuoteLineInput> lines = const [],
-    String description = '',
-    Object providerFeeMinor = '0',
-    String providerFeeBearer = 'UNSPECIFIED',
-    bool simulateMerchantAllocationFailure = false,
-  }) async {
-    final key = intentKey ?? createIdempotencyKey('intent');
+  TransactionResult? _checkIdempotency(String key, String fingerprint) {
     final previous = _state.idempotencyKeys[key];
-    if (previous != null) {
-      return TransactionResult(
-        ok: true,
-        reused: true,
-        order: _byId(_state.orders, previous.orderId),
-        payment: previous.paymentId == null
-            ? null
-            : _byId(_state.payments, previous.paymentId!),
-        assessment: null,
-      );
+    if (previous == null) return null;
+    if (previous.fingerprint == null || previous.fingerprint != fingerprint) {
+      throw StateError('IDEMPOTENCY_CONFLICT');
     }
-    if (lines.isEmpty) throw ArgumentError('At least one line is required');
-    final business = _byId(_state.businesses, businessId);
-    if (business == null || business.status != 'APPROVED') {
-      throw StateError('Only approved partner businesses can transact');
-    }
-    if (lines.any((l) => l.currencyCode != business.currencyCode)) {
-      throw StateError('Mixed-currency carts are not supported in Gate 1');
-    }
+    return TransactionResult(
+      ok: true,
+      reused: true,
+      order: _byId(_state.orders, previous.orderId),
+      payment: previous.paymentId == null
+          ? null
+          : _byId(_state.payments, previous.paymentId!),
+      assessment: previous.assessmentId == null
+          ? null
+          : _byId(_state.commissionAssessments, previous.assessmentId!),
+    );
+  }
 
-    var order = existingOrderId == null
-        ? null
-        : _byId(_state.orders, existingOrderId);
-    final successful = order == null
-        ? null
-        : _state.payments.cast<Payment?>().firstWhere(
-            (p) => p?.orderId == order?.id && p?.paymentStatus == 'SUCCEEDED',
-            orElse: () => null,
-          );
-    if (successful != null) {
-      return TransactionResult(
-        ok: true,
-        reused: true,
-        order: order,
-        payment: successful,
-        assessment: null,
-      );
-    }
+  Map<String, dynamic> _offerMap(MemberOffer offer) => {
+    'id': offer.id,
+    'businessId': offer.businessId,
+    'catalogItemId': offer.catalogItemId,
+    'tierId': offer.tierId,
+    'discountType': offer.discountType,
+    'discountBps': offer.discountBps,
+    'discountValueMinor': offer.discountValueMinor,
+    'quickChargeEligible': offer.quickChargeEligible,
+  };
 
-    var effectiveLines = lines;
-    if (order != null) {
-      if (businessId != order.businessId || memberId != order.memberId) {
-        throw StateError(
-          'Retry business/member does not match the existing draft order; start a new transaction',
+  List<QuoteLineInput> _resolveCatalogLines(
+    CatalogCheckoutIntent intent,
+    Business business,
+    Member? member,
+  ) {
+    if (intent.lines.isEmpty) {
+      throw ArgumentError('At least one catalog line is required');
+    }
+    final tierId = member?.tierId;
+    MemberOffer? offer;
+    if (intent.offerId != null) {
+      offer = _byId(_state.memberOffers, intent.offerId!);
+      if (offer == null ||
+          offer.businessId != business.id ||
+          (tierId != null && offer.tierId != tierId)) {
+        throw StateError('Offer is not authorized for this context');
+      }
+    }
+    final resolved = <QuoteLineInput>[];
+    for (final line in intent.lines) {
+      final item = _byId(_state.catalogItems, line.catalogItemId);
+      if (item == null || item.businessId != business.id) {
+        throw StateError('Catalog item is not available for this business');
+      }
+      if (line.quantity <= 0) {
+        throw RangeError('Quantity must be positive');
+      }
+      final subtotal = toMinor(item.priceMinor) * BigInt.from(line.quantity);
+      var discount = BigInt.zero;
+      if (offer != null &&
+          (offer.catalogItemId == null || offer.catalogItemId == item.id) &&
+          tierId != null) {
+        discount = toMinor(
+          resolveOfferDiscount(
+            offer: _offerMap(offer),
+            tierId: tierId,
+            context: 'CART',
+            amountMinor: subtotal.toString(),
+            catalogItemId: item.id,
+          ),
         );
       }
-      effectiveLines = order.quoteLines;
-    }
-    final quote = quoteCart(effectiveLines);
-    if (order != null &&
-        toMinor(quote.customerPayableMinor) !=
-            toMinor(order.customerPayableMinor)) {
-      throw StateError(
-        'Retry cannot change the frozen customer payable amount; start a new transaction',
+      final rate = resolveCommissionRate(
+        partnerOverrideBps: business.customCommissionRateBps,
+        categoryRateBps: item.commissionCategoryId == null
+            ? null
+            : _byId(
+                _state.commissionCategories,
+                item.commissionCategoryId!,
+              )?.defaultCommissionRateBps,
+        globalDefaultBps: _state.config.globalDefaultRateBps,
+      );
+      resolved.add(
+        QuoteLineInput(
+          catalogItemId: item.id,
+          itemNameSnapshot: item.name,
+          quantity: line.quantity.toString(),
+          unitPriceMinor: item.priceMinor,
+          lineDiscountMinor: discount.toString(),
+          rateBpsSnapshot: rate.rateBps,
+          rateSourceSnapshot: rate.rateSource,
+          commissionCategoryIdSnapshot: item.commissionCategoryId,
+          currencyCode: business.currencyCode,
+        ),
       );
     }
-    final now = _now();
-    if (order == null) {
-      order = Order(
-        id: _nextId(_state.orders, 'order'),
-        displayId:
-            'VC-${(241 + _state.orders.length).toString().padLeft(6, '0')}',
-        orderKind: orderKind,
-        memberId: memberId,
-        businessId: businessId,
-        subtotalMinor: quote.subtotalMinor,
-        memberDiscountMinor: quote.memberDiscountMinor,
-        commissionBaseMinor: quote.commissionBaseMinor,
-        customerPayableMinor: quote.customerPayableMinor,
-        orderStatus: 'AWAITING_PAYMENT',
-        createdAt: now,
-        idempotencyKey: key,
-        description: description,
-        quoteLines: lines,
-        currencyCode: business.currencyCode,
-      );
-      _state.orders.add(order);
-    }
+    return resolved;
+  }
 
-    final activeOrder = order;
-    if (_state.orderItems.where((i) => i.orderId == activeOrder.id).isEmpty) {
+  Future<TransactionResult> _captureAuthoritative({
+    required String key,
+    required String fingerprint,
+    required Business business,
+    required String? memberId,
+    required String mode,
+    required String description,
+    required List<QuoteLineInput> authoritativeLines,
+    required List<Object> storedIntentLines,
+    Order? existingOrder,
+  }) async {
+    final quote = quoteCart(authoritativeLines);
+    final now = _now();
+    final order =
+        existingOrder ??
+        Order(
+          id: _nextId(_state.orders, 'order'),
+          displayId:
+              'VC-${(241 + _state.orders.length).toString().padLeft(6, '0')}',
+          orderKind: mode == 'MODE_2_DIRECT' ? 'QUICK_CHARGE' : 'CART',
+          memberId: memberId,
+          businessId: business.id,
+          subtotalMinor: quote.subtotalMinor,
+          memberDiscountMinor: quote.memberDiscountMinor,
+          commissionBaseMinor: quote.commissionBaseMinor,
+          customerPayableMinor: quote.customerPayableMinor,
+          orderStatus: 'PAID',
+          createdAt: now,
+          idempotencyKey: key,
+          description: description,
+          quoteLines: authoritativeLines,
+          currencyCode: business.currencyCode,
+        );
+    if (existingOrder == null) {
+      _state.orders.add(order);
       for (var index = 0; index < quote.lines.length; index++) {
         final quoted = quote.lines[index];
         _state.orderItems.add(
           OrderItem(
-            id: '${activeOrder.id}-oi-$index',
-            orderId: activeOrder.id,
+            id: '${order.id}-oi-$index',
+            orderId: order.id,
             catalogItemId: quoted.catalogItemId,
             itemNameSnapshot: quoted.itemNameSnapshot,
             quantity: quoted.quantity,
@@ -543,21 +686,27 @@ class MockAppRepository implements AppRepository {
         );
       }
     }
-    final storedItems = _state.orderItems
-        .where((i) => i.orderId == activeOrder.id)
-        .toList();
+    if (toMinor(quote.customerPayableMinor) !=
+        toMinor(order.customerPayableMinor)) {
+      throw StateError(
+        'Retry cannot change the frozen customer payable amount',
+      );
+    }
+    order.orderStatus = 'PAID';
 
-    final level = mode == 'MODE_1_SPLIT'
-        ? 'PROVIDER_VERIFIED'
-        : 'MERCHANT_CONFIRMED';
     final payment = Payment(
       id: _nextId(_state.payments, 'pay'),
-      orderId: activeOrder.id,
+      orderId: order.id,
       paymentMode: mode,
       amountMinor: quote.customerPayableMinor,
-      providerFeeMinor: toMinor(providerFeeMinor).toString(),
-      providerFeeBearer: providerFeeBearer,
-      verificationLevel: level,
+      providerFeeMinor: '0',
+      providerFeeBearer: resolveFeeBearerPolicy(
+        partnerFeeBearerPolicy: business.partnerFeeBearerPolicy,
+        globalFeeBearerPolicy: _state.config.globalFeeBearerPolicy,
+      ),
+      verificationLevel: mode == 'MODE_1_SPLIT'
+          ? 'PROVIDER_VERIFIED'
+          : 'MERCHANT_CONFIRMED',
       paymentStatus: 'SUCCEEDED',
       originalRefundableMinor: quote.customerPayableMinor,
       cumulativeRefundedMinor: '0',
@@ -569,7 +718,7 @@ class MockAppRepository implements AppRepository {
     _state.paymentAttempts.add(
       PaymentAttempt(
         id: _nextId(_state.paymentAttempts, 'attempt'),
-        orderId: activeOrder.id,
+        orderId: order.id,
         outcome: 'SUCCEEDED',
         paymentId: payment.id,
         paymentMode: mode,
@@ -579,16 +728,16 @@ class MockAppRepository implements AppRepository {
       ),
     );
 
-    var voidAllocationStatus = 'ACCRUED';
     if (mode == 'MODE_1_SPLIT') {
+      // Approved lifecycle: capture does NOT settle either beneficiary.
       _state.paymentAllocations.add(
         PaymentAllocation(
           id: '${payment.id}-alloc-void',
           paymentId: payment.id,
           beneficiaryType: 'VOID',
           expectedAmountMinor: quote.commissionMinor,
-          actualAmountMinor: quote.commissionMinor,
-          allocationStatus: 'SETTLED',
+          actualAmountMinor: '0',
+          allocationStatus: 'PENDING',
           failureReason: null,
           updatedAt: now,
           currencyCode: business.currencyCode,
@@ -601,30 +750,43 @@ class MockAppRepository implements AppRepository {
           beneficiaryType: 'MERCHANT',
           expectedAmountMinor: quote.merchantNetMinor,
           actualAmountMinor: '0',
-          allocationStatus: simulateMerchantAllocationFailure
-              ? 'RECONCILIATION_REQUIRED'
-              : 'SETTLED',
-          failureReason: simulateMerchantAllocationFailure
-              ? 'Provider failed to complete merchant allocation'
-              : null,
+          allocationStatus: 'PENDING',
+          failureReason: null,
           updatedAt: now,
           currencyCode: business.currencyCode,
         ),
       );
-      voidAllocationStatus = 'PAID';
+      _makeJournal(
+        order.id,
+        'Mode 1 capture — simulated funds held, no settlement recognized',
+        'Payment Clearing (simulated)',
+        quote.customerPayableMinor,
+        [
+          JournalCredit(
+            'Customer Funds Held (simulated)',
+            quote.customerPayableMinor,
+          ),
+        ],
+      );
+    } else {
+      _makeJournal(
+        order.id,
+        'Mode 2 direct — merchant confirmation, commission receivable only',
+        'Merchant Commission Receivable',
+        quote.commissionMinor,
+        [JournalCredit('Void Commission Revenue', quote.commissionMinor)],
+      );
     }
 
     final assessment = CommissionAssessment(
       id: _nextId(_state.commissionAssessments, 'assessment'),
-      orderId: activeOrder.id,
+      orderId: order.id,
       paymentId: payment.id,
-      businessId: businessId,
+      businessId: business.id,
       commissionBaseMinor: quote.commissionBaseMinor,
       commissionMinor: quote.commissionMinor,
       merchantNetMinor: quote.merchantNetMinor,
-      commissionStatus: mode == 'MODE_2_DIRECT'
-          ? 'ACCRUED'
-          : voidAllocationStatus,
+      commissionStatus: 'ACCRUED',
       createdAt: now,
       currencyCode: business.currencyCode,
     );
@@ -637,7 +799,7 @@ class MockAppRepository implements AppRepository {
           buildAssessmentLine(
             id: '${assessment.id}-line-$index',
             assessmentId: assessment.id,
-            orderItemId: storedItems[index].id,
+            orderItemId: '${order.id}-oi-$index',
             commissionCategoryIdSnapshot: quoted.commissionCategoryIdSnapshot,
             rateBpsSnapshot: quoted.rateBpsSnapshot,
             rateSource: quoted.rateSourceSnapshot,
@@ -648,34 +810,22 @@ class MockAppRepository implements AppRepository {
       );
     }
 
-    if (mode == 'MODE_1_SPLIT') {
-      _makeJournal(
-        activeOrder.id,
-        'Mode 1 split capture — simulated clearing',
-        'Payment Clearing (simulated)',
-        quote.customerPayableMinor,
-        [
-          JournalCredit('Void Commission Income', quote.commissionMinor),
-          JournalCredit('Merchant Payable', quote.merchantNetMinor),
-        ],
-      );
-    } else {
-      _makeJournal(
-        activeOrder.id,
-        'Mode 2 direct — merchant confirmation, commission receivable only',
-        'Merchant Commission Receivable',
-        quote.commissionMinor,
-        [JournalCredit('Void Commission Revenue', quote.commissionMinor)],
-      );
-    }
-
-    assertOrderTransition('AWAITING_PAYMENT', 'PAID');
-    activeOrder.orderStatus = 'PAID';
     _state.idempotencyKeys[key] = IdempotencyRecord(
       status: 'SUCCEEDED',
-      orderId: activeOrder.id,
+      orderId: order.id,
       paymentId: payment.id,
       createdAt: now,
+      fingerprint: fingerprint,
+      assessmentId: assessment.id,
+    );
+    RedactedLogger.info(
+      DemoLogEvent.transactionCaptured,
+      fields: {
+        'status': 'SUCCEEDED',
+        'mode': mode,
+        'currencyCode': business.currencyCode,
+        'businessId': business.id,
+      },
     );
     return TransactionResult(
       ok: true,
@@ -687,21 +837,160 @@ class MockAppRepository implements AppRepository {
   }
 
   @override
-  Future<Order> createDraftOrder({
-    required String orderKind,
-    required String memberId,
-    required String businessId,
-    required List<QuoteLineInput> lines,
-    required String description,
-  }) async {
-    final quote = quoteCart(lines);
+  Future<TransactionResult> submitCatalogCheckout(
+    CatalogCheckoutIntent intent,
+  ) async {
+    final fingerprint = intentFingerprint(
+      operation: RequestOperation.catalogCheckout,
+      actorKey: intent.memberId ?? 'guest',
+      businessId: intent.businessId,
+      idempotencyKey: intent.idempotencyKey,
+      lines: catalogIntentLines(intent),
+      offerId: intent.offerId,
+      currencyAssertion: intent.currencyCode,
+    );
+    final reused = _checkIdempotency(intent.idempotencyKey, fingerprint);
+    if (reused != null) return reused;
+
+    final business = _byId(_state.businesses, intent.businessId);
+    if (business == null || business.status != 'APPROVED') {
+      throw StateError('Only approved partner businesses can transact');
+    }
+    if (intent.currencyCode != null &&
+        intent.currencyCode != business.currencyCode) {
+      throw StateError('Client currency override is not permitted');
+    }
+    if (!CurrencyConfig.isEnabled(business.currencyCode)) {
+      throw StateError('Unsupported currency for transactions');
+    }
+    final member = intent.memberId == null
+        ? null
+        : _byId(_state.members, intent.memberId!);
+    Order? existingOrder;
+    List<QuoteLineInput> authoritativeLines;
+    if (intent.existingOrderId != null) {
+      existingOrder = _byId(_state.orders, intent.existingOrderId!);
+      if (existingOrder == null) throw ArgumentError('Draft order not found');
+      if (existingOrder.businessId != intent.businessId ||
+          existingOrder.memberId != intent.memberId) {
+        throw StateError(
+          'Retry business/member does not match the existing draft order',
+        );
+      }
+      final alreadyCaptured = _state.payments.any(
+        (p) => p.orderId == existingOrder!.id && p.paymentStatus == 'SUCCEEDED',
+      );
+      if (alreadyCaptured) {
+        return TransactionResult(
+          ok: true,
+          reused: true,
+          order: existingOrder,
+          payment: _state.payments.firstWhere(
+            (p) =>
+                p.orderId == existingOrder!.id &&
+                p.paymentStatus == 'SUCCEEDED',
+          ),
+          assessment: null,
+        );
+      }
+      authoritativeLines = existingOrder.quoteLines;
+    } else {
+      authoritativeLines = _resolveCatalogLines(intent, business, member);
+    }
+    return _captureAuthoritative(
+      key: intent.idempotencyKey,
+      fingerprint: fingerprint,
+      business: business,
+      memberId: intent.memberId,
+      mode: 'MODE_1_SPLIT',
+      description: 'Catalog checkout (demo)',
+      authoritativeLines: authoritativeLines,
+      storedIntentLines: authoritativeLines,
+      existingOrder: existingOrder,
+    );
+  }
+
+  @override
+  Future<TransactionResult> submitMerchantAttestedSale(
+    MerchantAttestedSaleIntent intent,
+  ) async {
+    final fingerprint = intentFingerprint(
+      operation: RequestOperation.merchantAttestedSale,
+      actorKey: intent.memberId ?? 'guest',
+      businessId: intent.businessId,
+      idempotencyKey: intent.idempotencyKey,
+      lines: '${intent.amountMinor}|${intent.reference}',
+      currencyAssertion: intent.currencyCode,
+    );
+    final reused = _checkIdempotency(intent.idempotencyKey, fingerprint);
+    if (reused != null) return reused;
+
+    final business = _byId(_state.businesses, intent.businessId);
+    if (business == null || business.status != 'APPROVED') {
+      throw StateError('Only approved partner businesses can transact');
+    }
+    if (intent.currencyCode != null &&
+        intent.currencyCode != business.currencyCode) {
+      throw StateError('Client currency override is not permitted');
+    }
+    if (!CurrencyConfig.isEnabled(business.currencyCode)) {
+      throw StateError('Unsupported currency for transactions');
+    }
+    final amount = toMinor(intent.amountMinor);
+    if (amount <= BigInt.zero) {
+      throw RangeError('Attested amount must be greater than zero');
+    }
+    final rate = resolveCommissionRate(
+      partnerOverrideBps: business.customCommissionRateBps,
+      globalDefaultBps: _state.config.globalDefaultRateBps,
+    );
+    final authoritativeLines = [
+      QuoteLineInput(
+        itemNameSnapshot: 'Quick Charge (ad-hoc)',
+        quantity: '1',
+        unitPriceMinor: amount.toString(),
+        lineDiscountMinor: '0',
+        rateBpsSnapshot: rate.rateBps,
+        rateSourceSnapshot: rate.rateSource,
+        currencyCode: business.currencyCode,
+      ),
+    ];
+    return _captureAuthoritative(
+      key: intent.idempotencyKey,
+      fingerprint: fingerprint,
+      business: business,
+      memberId: intent.memberId,
+      mode: 'MODE_2_DIRECT',
+      description: intent.reference.isEmpty
+          ? 'Quick Charge (ad-hoc)'
+          : intent.reference,
+      authoritativeLines: authoritativeLines,
+      storedIntentLines: authoritativeLines,
+    );
+  }
+
+  @override
+  Future<Order> createDraftOrder(CatalogCheckoutIntent intent) async {
+    final business = _byId(_state.businesses, intent.businessId);
+    if (business == null || business.status != 'APPROVED') {
+      throw StateError('Only approved partner businesses can transact');
+    }
+    if (intent.currencyCode != null &&
+        intent.currencyCode != business.currencyCode) {
+      throw StateError('Client currency override is not permitted');
+    }
+    final member = intent.memberId == null
+        ? null
+        : _byId(_state.members, intent.memberId!);
+    final authoritativeLines = _resolveCatalogLines(intent, business, member);
+    final quote = quoteCart(authoritativeLines);
     final order = Order(
       id: _nextId(_state.orders, 'order'),
       displayId:
           'VC-${(241 + _state.orders.length).toString().padLeft(6, '0')}',
-      orderKind: orderKind,
-      memberId: memberId,
-      businessId: businessId,
+      orderKind: 'CART',
+      memberId: intent.memberId,
+      businessId: business.id,
       subtotalMinor: quote.subtotalMinor,
       memberDiscountMinor: quote.memberDiscountMinor,
       commissionBaseMinor: quote.commissionBaseMinor,
@@ -709,8 +998,9 @@ class MockAppRepository implements AppRepository {
       orderStatus: 'AWAITING_PAYMENT',
       createdAt: _now(),
       idempotencyKey: null,
-      description: description,
-      quoteLines: lines,
+      description: 'Draft retry (demo)',
+      quoteLines: authoritativeLines,
+      currencyCode: business.currencyCode,
     );
     _state.orders.add(order);
     for (var index = 0; index < quote.lines.length; index++) {
@@ -726,6 +1016,7 @@ class MockAppRepository implements AppRepository {
           lineSubtotalMinor: quoted.lineSubtotalMinor,
           lineDiscountMinor: quoted.lineDiscountMinor,
           lineCommissionBaseMinor: quoted.lineCommissionBaseMinor,
+          currencyCode: business.currencyCode,
         ),
       );
     }
@@ -776,7 +1067,8 @@ class MockAppRepository implements AppRepository {
     return payment;
   }
 
-  @override
+  /// Legacy mock reconciliation helper used only by the historical seed test.
+  /// Not part of the user-facing repository contract.
   Future<PaymentAllocation> reconcileAllocation(
     String allocationId,
     Object confirmedActualMinor,
@@ -825,6 +1117,261 @@ class MockAppRepository implements AppRepository {
       payment.paymentStatus = 'DISPUTED';
     }
     return order;
+  }
+
+  @override
+  Future<Payment> recordProviderCapture(String orderId) async {
+    final payment = _state.payments.cast<Payment?>().firstWhere(
+      (p) => p?.orderId == orderId,
+      orElse: () => null,
+    );
+    if (payment == null) throw ArgumentError('Payment not found');
+    RedactedLogger.info(
+      DemoLogEvent.transactionCaptured,
+      fields: {
+        'status': 'PROVIDER_EVENT_RECORDED',
+        'mode': payment.paymentMode,
+        'currencyCode': payment.currencyCode,
+      },
+    );
+    return payment;
+  }
+
+  @override
+  Future<PaymentAllocation> recordProviderRoutingAcknowledgement(
+    String allocationId, {
+    required String eventId,
+  }) async {
+    if (_processedRoutingEvents.contains(eventId)) {
+      throw StateError('Routing event already processed');
+    }
+    final allocation = _byId(_state.paymentAllocations, allocationId);
+    if (allocation == null) throw ArgumentError('Allocation not found');
+    assertAllocationTransition(allocation.allocationStatus, 'PROCESSING');
+    _processedRoutingEvents.add(eventId);
+    final requiresReconciliation = eventId.startsWith('route-fail-');
+    final nextStatus = requiresReconciliation
+        ? 'RECONCILIATION_REQUIRED'
+        : 'PROCESSING';
+    if (requiresReconciliation) {
+      assertAllocationTransition(allocation.allocationStatus, nextStatus);
+    }
+    allocation.allocationStatus = nextStatus;
+    allocation.failureReason = requiresReconciliation
+        ? 'Provider routing acknowledgement reported a failure'
+        : null;
+    allocation.updatedAt = _now();
+    // Operational event only: no journal is created for routing.
+    _operationalEvents.add({
+      'type': 'ROUTING_ACKNOWLEDGEMENT',
+      'allocationId': allocationId,
+      'eventId': eventId,
+      'noFinancialJournal': true,
+    });
+    RedactedLogger.info(
+      DemoLogEvent.routingAcknowledged,
+      fields: {'status': nextStatus, 'operation': 'PROVIDER_ROUTING'},
+    );
+    return allocation;
+  }
+
+  Future<PaymentAllocation> _settleAllocation({
+    required String allocationId,
+    required String currencyCode,
+    required String eventId,
+    required String evidenceRef,
+    required String actualAmountMinor,
+    required String beneficiaryType,
+  }) async {
+    if (_processedSettlementEvents.contains(eventId)) {
+      throw StateError('Settlement event already processed');
+    }
+    if (evidenceRef.trim().isEmpty) {
+      throw ArgumentError('Settlement evidence reference is required');
+    }
+    final allocation = _byId(_state.paymentAllocations, allocationId);
+    if (allocation == null) throw ArgumentError('Allocation not found');
+    if (allocation.beneficiaryType != beneficiaryType) {
+      throw StateError('Wrong beneficiary for settlement event');
+    }
+    if (allocation.currencyCode != currencyCode) {
+      throw StateError('Settlement currency does not match allocation');
+    }
+    if (![
+      'PROCESSING',
+      'RECONCILIATION_REQUIRED',
+    ].contains(allocation.allocationStatus)) {
+      throw StateError('Routing acknowledgement is required before settlement');
+    }
+    final actual = toMinor(actualAmountMinor);
+    final expected = toMinor(allocation.expectedAmountMinor);
+    if (actual != expected) {
+      throw StateError(
+        'Settlement actual $actual must equal expected $expected',
+      );
+    }
+    assertAllocationTransition(allocation.allocationStatus, 'SETTLED');
+    _processedSettlementEvents.add(eventId);
+    allocation.allocationStatus = 'SETTLED';
+    allocation.actualAmountMinor = actual.toString();
+    allocation.failureReason = null;
+    allocation.updatedAt = _now();
+    _operationalEvents.add({
+      'type': 'SETTLEMENT_EVENT',
+      'allocationId': allocationId,
+      'eventId': eventId,
+      'evidenceRef': evidenceRef,
+    });
+
+    if (beneficiaryType == 'VOID') {
+      final payment = _byId(_state.payments, allocation.paymentId);
+      final assessment = payment == null
+          ? null
+          : _state.commissionAssessments
+                .cast<CommissionAssessment?>()
+                .firstWhere(
+                  (a) => a?.paymentId == payment.id,
+                  orElse: () => null,
+                );
+      if (assessment != null) assessment.commissionStatus = 'PAID';
+      _makeJournal(
+        payment?.orderId ?? allocation.paymentId,
+        'Mode 1 Void settlement — commission revenue recognized',
+        'Customer Funds Held (simulated)',
+        actual.toString(),
+        [JournalCredit('Void Commission Revenue', actual.toString())],
+      );
+      RedactedLogger.info(
+        DemoLogEvent.voidSettled,
+        fields: {
+          'status': 'SETTLED',
+          'operation': 'SYSTEM_SETTLEMENT',
+          'currencyCode': currencyCode,
+        },
+      );
+    } else {
+      final payment = _byId(_state.payments, allocation.paymentId);
+      _makeJournal(
+        payment?.orderId ?? allocation.paymentId,
+        'Mode 1 merchant settlement — simulated payable release',
+        'Customer Funds Held (simulated)',
+        actual.toString(),
+        [JournalCredit('Merchant Payable', actual.toString())],
+      );
+      RedactedLogger.info(
+        DemoLogEvent.merchantSettled,
+        fields: {
+          'status': 'SETTLED',
+          'operation': 'SYSTEM_SETTLEMENT',
+          'currencyCode': currencyCode,
+        },
+      );
+    }
+    return allocation;
+  }
+
+  @override
+  Future<PaymentAllocation> settleVoidAllocation({
+    required String allocationId,
+    required String currencyCode,
+    required String eventId,
+    required String evidenceRef,
+    required String actualAmountMinor,
+  }) => _settleAllocation(
+    allocationId: allocationId,
+    currencyCode: currencyCode,
+    eventId: eventId,
+    evidenceRef: evidenceRef,
+    actualAmountMinor: actualAmountMinor,
+    beneficiaryType: 'VOID',
+  );
+
+  @override
+  Future<PaymentAllocation> settleMerchantAllocation({
+    required String allocationId,
+    required String currencyCode,
+    required String eventId,
+    required String evidenceRef,
+    required String actualAmountMinor,
+  }) => _settleAllocation(
+    allocationId: allocationId,
+    currencyCode: currencyCode,
+    eventId: eventId,
+    evidenceRef: evidenceRef,
+    actualAmountMinor: actualAmountMinor,
+    beneficiaryType: 'MERCHANT',
+  );
+
+  List<PaymentAllocation> _allocationsForPayment(String paymentId) =>
+      _state.paymentAllocations.where((a) => a.paymentId == paymentId).toList();
+
+  @override
+  Future<TransactionResultWithIds> simulateMode1Capture() async {
+    final business =
+        _byId(_state.businesses, _state.activeBusinessId) ??
+        _state.businesses.firstWhere((b) => b.status == 'APPROVED');
+    final item = _state.catalogItems.firstWhere(
+      (i) => i.businessId == business.id && i.priceMinor != '0',
+    );
+    _tokenSequence += 1;
+    final result = await submitCatalogCheckout(
+      CatalogCheckoutIntent(
+        idempotencyKey: 'demo-mode1-$_tokenSequence',
+        businessId: business.id,
+        memberId: _state.activeMemberId,
+        lines: [CatalogLineIntent(catalogItemId: item.id, quantity: 1)],
+      ),
+    );
+    return TransactionResultWithIds(
+      orderId: result.order!.id,
+      paymentId: result.payment!.id,
+      assessmentId: result.assessment!.id,
+      paymentStatus: result.payment!.paymentStatus,
+      allocationStatuses: _allocationsForPayment(result.payment!.id)
+          .map((a) => a.allocationStatus)
+          .toList(),
+      assessmentStatus: result.assessment!.commissionStatus,
+    );
+  }
+
+  @override
+  Future<List<PaymentAllocation>> simulateRoutingAcknowledgement(
+    String paymentId,
+  ) async {
+    final allocations = _allocationsForPayment(paymentId);
+    for (final allocation in allocations) {
+      await recordProviderRoutingAcknowledgement(
+        allocation.id,
+        eventId: 'route-ok-${allocation.id}',
+      );
+    }
+    return allocations;
+  }
+
+  @override
+  Future<PaymentAllocation> simulateVoidSettlement(String paymentId) async {
+    final allocation = _allocationsForPayment(paymentId)
+        .firstWhere((a) => a.beneficiaryType == 'VOID');
+    return settleVoidAllocation(
+      allocationId: allocation.id,
+      currencyCode: allocation.currencyCode,
+      eventId: 'settle-void-${allocation.id}',
+      evidenceRef: 'demo-void-evidence-$paymentId',
+      actualAmountMinor: allocation.expectedAmountMinor,
+    );
+  }
+
+  @override
+  Future<PaymentAllocation> simulateMerchantSettlement(String paymentId) async {
+    final allocation = _allocationsForPayment(paymentId)
+        .firstWhere((a) => a.beneficiaryType == 'MERCHANT');
+    return settleMerchantAllocation(
+      allocationId: allocation.id,
+      currencyCode: allocation.currencyCode,
+      eventId: 'settle-merchant-${allocation.id}',
+      evidenceRef: 'demo-merchant-evidence-$paymentId',
+      actualAmountMinor: allocation.expectedAmountMinor,
+    );
   }
 
   MerchantCreditNote? _addCreditNote({
@@ -1132,24 +1679,6 @@ class MockAppRepository implements AppRepository {
     );
   }
 
-  bool _isInvoiceable(CommissionAssessment? assessment, String? businessId) {
-    if (assessment == null) return false;
-    if (assessment.invoiceId != null) return false;
-    if (businessId != null && assessment.businessId != businessId) return false;
-    final payment = _byId(_state.payments, assessment.paymentId);
-    if (payment?.paymentMode != 'MODE_2_DIRECT') return false;
-    if (![
-      'ACCRUED',
-      'PARTIALLY_REVERSED',
-    ].contains(assessment.commissionStatus)) {
-      return false;
-    }
-    final summary = _summary(assessment);
-    if (summary['fullyReversed'] == 'true') return false;
-    if (toMinor(summary['remaining']!) <= BigInt.zero) return false;
-    return true;
-  }
-
   @override
   Future<MerchantInvoice> generateInvoice(
     String businessId,
@@ -1172,10 +1701,10 @@ class MockAppRepository implements AppRepository {
       throw ArgumentError('Assessment belongs to a different business');
     }
     final invalid = typed.firstWhere(
-      (a) => !_isInvoiceable(a, businessId),
+      (a) => !isAssessmentInvoiceable(_state, a, businessId: businessId),
       orElse: () => typed.first,
     );
-    if (!_isInvoiceable(invalid, businessId)) {
+    if (!isAssessmentInvoiceable(_state, invalid, businessId: businessId)) {
       final payment = _byId(_state.payments, invalid.paymentId);
       if (payment?.paymentMode != 'MODE_2_DIRECT') {
         throw StateError(

@@ -4,6 +4,8 @@ import '../../../app/theme/app_theme.dart';
 import '../../../domain/commission/commission.dart';
 import '../../../domain/currency/currency.dart';
 import '../../../domain/entities/entities.dart';
+import '../../../domain/entities/intents.dart';
+import '../../../repositories/interfaces/app_repository.dart';
 import '../../../state/controllers/app_controller.dart';
 import '../../../state/view_models/metrics.dart';
 import '../../widgets/common.dart';
@@ -284,23 +286,6 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   Widget build(BuildContext context) {
     final state = widget.controller.state;
     final cart = state.cart;
-    final inputs = cart
-        .map(
-          (c) => QuoteLineInput(
-            catalogItemId: c.catalogItemId,
-            itemNameSnapshot: c.itemNameSnapshot,
-            quantity: c.quantity,
-            unitPriceMinor: c.unitPriceMinor,
-            lineDiscountMinor: c.lineDiscountMinor,
-            rateBpsSnapshot: _resolvedRate(
-              state,
-              c.businessId,
-              c.catalogItemId,
-            ),
-            rateSourceSnapshot: 'GLOBAL_DEFAULT',
-          ),
-        )
-        .toList();
     final quote = cart.isEmpty ? null : quoteCartForDisplay(state, cart);
     return Scaffold(
       appBar: AppBar(title: const Text('Cart & checkout')),
@@ -342,12 +327,18 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                 ChoiceChip(
                   label: const Text('Mode 1 · Split'),
                   selected: _mode == 'MODE_1_SPLIT',
-                  onSelected: (_) => setState(() => _mode = 'MODE_1_SPLIT'),
+                  onSelected: (_) => setState(() {
+                    _mode = 'MODE_1_SPLIT';
+                    _intentKey = null;
+                  }),
                 ),
                 ChoiceChip(
                   label: const Text('Mode 2 · Direct'),
                   selected: _mode == 'MODE_2_DIRECT',
-                  onSelected: (_) => setState(() => _mode = 'MODE_2_DIRECT'),
+                  onSelected: (_) => setState(() {
+                    _mode = 'MODE_2_DIRECT';
+                    _intentKey = null;
+                  }),
                 ),
               ],
             ),
@@ -355,15 +346,35 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
             FilledButton(
               onPressed: () async {
                 try {
-                  final result = await widget.controller.submitTransaction(
-                    intentKey: _intentKey,
-                    memberId: state.activeMemberId,
-                    businessId: cart.first.businessId,
-                    mode: _mode,
-                    lines: inputs,
-                    description: 'Cart checkout (demo)',
-                  );
-                  _intentKey ??= 'checkout-${result.order?.id ?? ''}';
+                  _intentKey ??= createIdempotencyKey('checkout');
+                  final TransactionResult result;
+                  if (_mode == 'MODE_1_SPLIT') {
+                    result = await widget.controller.submitCatalogCheckout(
+                      CatalogCheckoutIntent(
+                        idempotencyKey: _intentKey!,
+                        businessId: cart.first.businessId,
+                        memberId: state.activeMemberId,
+                        lines: cart
+                            .map(
+                              (c) => CatalogLineIntent(
+                                catalogItemId: c.catalogItemId,
+                                quantity: int.tryParse(c.quantity) ?? 1,
+                              ),
+                            )
+                            .toList(),
+                      ),
+                    );
+                  } else {
+                    result = await widget.controller.submitMerchantAttestedSale(
+                      MerchantAttestedSaleIntent(
+                        idempotencyKey: _intentKey!,
+                        businessId: cart.first.businessId,
+                        memberId: state.activeMemberId,
+                        amountMinor: quote['payable']!,
+                        reference: 'Cart checkout — merchant confirmed',
+                      ),
+                    );
+                  }
                   if (context.mounted) _showReceipt(context, result.order);
                 } catch (_) {}
               },

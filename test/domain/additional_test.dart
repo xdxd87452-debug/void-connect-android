@@ -1,9 +1,12 @@
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:void_connect/domain/accounting/fee_policy.dart';
 import 'package:void_connect/domain/accounting/journal.dart';
 import 'package:void_connect/domain/commission/commission.dart';
 import 'package:void_connect/domain/currency/currency.dart';
 import 'package:void_connect/domain/entities/entities.dart';
+import 'package:void_connect/domain/entities/intents.dart';
+import 'package:void_connect/domain/enums/enums.dart';
 import 'package:void_connect/domain/financial_engine/refund.dart';
 import 'package:void_connect/domain/lifecycle/state_machine.dart';
 import 'package:void_connect/repositories/interfaces/app_repository.dart';
@@ -11,31 +14,27 @@ import 'package:void_connect/repositories/mock/mock_repository.dart';
 import 'package:void_connect/state/view_models/metrics.dart';
 
 void main() {
-  Future<({CommissionAssessment assessment, Payment payment})> mode2(
-    MockAppRepository repo, {
-    required String key,
+  Future<({CommissionAssessment assessment, Payment payment, Order order})>
+  mode2(
+    MockAppRepository repo,
+    String key, {
     String businessId = 'biz-kanso',
     String amount = '100000',
-    String? categoryRate,
   }) async {
-    final result = await repo.submitTransaction(
-      intentKey: key,
-      memberId: 'mem-alex',
-      businessId: businessId,
-      mode: 'MODE_2_DIRECT',
-      lines: [
-        QuoteLineInput(
-          itemNameSnapshot: 'Additional test item',
-          quantity: '1',
-          unitPriceMinor: amount,
-          rateBpsSnapshot: categoryRate ?? '1000',
-          rateSourceSnapshot: categoryRate == null
-              ? 'GLOBAL_DEFAULT'
-              : 'CATEGORY_RATE',
-        ),
-      ],
+    final result = await repo.submitMerchantAttestedSale(
+      MerchantAttestedSaleIntent(
+        idempotencyKey: key,
+        businessId: businessId,
+        memberId: 'mem-alex',
+        amountMinor: amount,
+        reference: 'Additional test sale',
+      ),
     );
-    return (assessment: result.assessment!, payment: result.payment!);
+    return (
+      assessment: result.assessment!,
+      payment: result.payment!,
+      order: result.order!,
+    );
   }
 
   Future<RefundResult> refund(
@@ -89,16 +88,14 @@ void main() {
     );
     final repo = MockAppRepository();
     await expectLater(
-      repo.submitTransaction(
-        intentKey: 'mixed-currency',
-        businessId: 'biz-kanso',
-        lines: [
-          QuoteLineInput(
-            itemNameSnapshot: 'a',
-            unitPriceMinor: '1000',
-            currencyCode: 'USD',
-          ),
-        ],
+      repo.submitMerchantAttestedSale(
+        MerchantAttestedSaleIntent(
+          idempotencyKey: 'mixed-currency',
+          businessId: 'biz-kanso',
+          amountMinor: '1000',
+          reference: 'mixed',
+          currencyCode: 'USD',
+        ),
       ),
       throwsA(isA<StateError>()),
     );
@@ -106,115 +103,132 @@ void main() {
 
   test('commission snapshot survives later rate changes', () async {
     final repo = MockAppRepository();
-    await repo.setGlobalDefaultRate('1500');
-    await repo.updateCommissionCategory('cc-beverages', '1200');
     await repo.updateBusiness('biz-northstar', {
       'customCommissionRateBps': '1200',
     });
     final created = await mode2(
       repo,
-      key: 'snapshot-before',
+      'snapshot-before',
       businessId: 'biz-northstar',
       amount: '100000',
-      categoryRate: '1200',
     );
     final line = linesFor(repo.snapshot, created.assessment.id).first;
     expect(line.rateBpsSnapshot, '1200');
     expect(line.commissionMinor, '12000');
-
-    await repo.setGlobalDefaultRate('1000');
-    await repo.updateCommissionCategory('cc-beverages', '800');
     await repo.updateBusiness('biz-northstar', {
       'customCommissionRateBps': '0',
     });
     expect(line.rateBpsSnapshot, '1200');
     expect(line.commissionMinor, '12000');
-    expect(created.assessment.commissionMinor, '12000');
-  });
-
-  test('12% partner override resolves before category and global rates', () {
-    final quote = quoteCart([
-      QuoteLineInput(
-        itemNameSnapshot: 'override',
-        quantity: '1',
-        unitPriceMinor: '100000',
-        rateBps: '1200',
-        rateSource: 'PARTNER_OVERRIDE',
-      ),
-    ]);
-    expect(quote.commissionMinor, '12000');
-    expect(quote.merchantNetMinor, '88000');
-    final resolution = resolveCommissionRate(
-      partnerOverrideBps: '1200',
-      categoryRateBps: '1500',
-      globalDefaultBps: '1000',
-    );
-    expect(resolution.rateBps, '1200');
-    expect(resolution.rateSource, 'PARTNER_OVERRIDE');
   });
 
   test(
-    'provider fee bearer remains UNSPECIFIED unless explicitly supplied',
+    '12% partner override resolves before category and global rates',
     () async {
+      final resolution = resolveCommissionRate(
+        partnerOverrideBps: '1200',
+        categoryRateBps: '1500',
+        globalDefaultBps: '1000',
+      );
+      expect(resolution.rateBps, '1200');
+      expect(resolution.rateSource, 'PARTNER_OVERRIDE');
       final repo = MockAppRepository();
-      final created = await mode2(repo, key: 'fee-bearer-default');
-      final payment = findById(repo.snapshot.payments, created.payment.id)!;
-      expect(payment.providerFeeBearer, 'UNSPECIFIED');
-      expect(payment.providerFeeMinor, '0');
+      final created = await mode2(
+        repo,
+        'override-12',
+        businessId: 'biz-northstar',
+        amount: '100000',
+      );
+      expect(created.assessment.commissionMinor, '12000');
+      expect(created.assessment.merchantNetMinor, '88000');
     },
   );
 
+  test('provider fee bearer is resolved, never client supplied', () async {
+    final repo = MockAppRepository();
+    final created = await mode2(repo, 'fee-bearer-default');
+    final payment = findById(repo.snapshot.payments, created.payment.id)!;
+    expect(payment.providerFeeBearer, 'UNSPECIFIED');
+    expect(payment.providerFeeMinor, '0');
+    await repo.updateBusiness('biz-kanso', {
+      'partnerFeeBearerPolicy': 'MERCHANT',
+    });
+    final second = await mode2(repo, 'fee-bearer-policy');
+    expect(
+      findById(repo.snapshot.payments, second.payment.id)!.providerFeeBearer,
+      'MERCHANT',
+    );
+    expect(
+      resolveFeeBearerPolicy(
+        partnerFeeBearerPolicy: 'PLATFORM',
+        globalFeeBearerPolicy: 'MERCHANT',
+      ),
+      'PLATFORM',
+    );
+  });
+
   test(
-    'Mode 1 capture, routing and settlement are separate lifecycle events',
+    'Mode 1 capture, routing acknowledgement and settlement are separate',
     () async {
       final repo = MockAppRepository();
-      final result = await repo.submitTransaction(
-        intentKey: 'mode1-lifecycle',
-        businessId: 'biz-kanso',
-        memberId: 'mem-alex',
-        mode: 'MODE_1_SPLIT',
-        lines: [
-          QuoteLineInput(
-            itemNameSnapshot: 'Split',
-            quantity: '1',
-            unitPriceMinor: '100000',
-          ),
-        ],
-        simulateMerchantAllocationFailure: true,
+      final created = await repo.simulateMode1Capture();
+      expect(created.paymentStatus, 'SUCCEEDED');
+      expect(created.assessmentStatus, 'ACCRUED');
+      expect(created.allocationStatuses, ['PENDING', 'PENDING']);
+      final journalCountBefore = repo.snapshot.ledgerJournals.length;
+
+      final routed = await repo.simulateRoutingAcknowledgement(
+        created.paymentId,
       );
-      final payment = findById(repo.snapshot.payments, result.payment!.id)!;
-      final allocations = repo.snapshot.paymentAllocations
-          .where((a) => a.paymentId == payment.id)
-          .toList();
-      final voidAllocation = allocations.firstWhere(
-        (a) => a.beneficiaryType == 'VOID',
+      expect(routed.map((a) => a.allocationStatus).toList(), [
+        'PROCESSING',
+        'PROCESSING',
+      ]);
+      expect(
+        repo.snapshot.ledgerJournals.length,
+        journalCountBefore,
+        reason: 'routing acknowledgement must not create a financial journal',
       );
-      final merchantAllocation = allocations.firstWhere(
-        (a) => a.beneficiaryType == 'MERCHANT',
+      expect(
+        findById(
+          repo.snapshot.commissionAssessments,
+          created.assessmentId,
+        )!.commissionStatus,
+        'ACCRUED',
       );
-      expect(payment.paymentStatus, 'SUCCEEDED');
+
+      await repo.simulateVoidSettlement(created.paymentId);
+      final voidAllocation = repo.snapshot.paymentAllocations.firstWhere(
+        (a) => a.paymentId == created.paymentId && a.beneficiaryType == 'VOID',
+      );
       expect(voidAllocation.allocationStatus, 'SETTLED');
-      expect(merchantAllocation.allocationStatus, 'RECONCILIATION_REQUIRED');
-      expect(result.assessment!.commissionStatus, 'PAID');
-      await repo.reconcileAllocation(
-        merchantAllocation.id,
-        merchantAllocation.expectedAmountMinor,
+      expect(
+        findById(
+          repo.snapshot.commissionAssessments,
+          created.assessmentId,
+        )!.commissionStatus,
+        'PAID',
+      );
+
+      await repo.simulateMerchantSettlement(created.paymentId);
+      final merchantAllocation = repo.snapshot.paymentAllocations.firstWhere(
+        (a) =>
+            a.paymentId == created.paymentId && a.beneficiaryType == 'MERCHANT',
       );
       expect(merchantAllocation.allocationStatus, 'SETTLED');
-      expect(result.assessment!.commissionStatus, 'PAID');
-      await expectLater(
-        repo.reconcileAllocation(
-          voidAllocation.id,
-          voidAllocation.expectedAmountMinor,
-        ),
-        throwsA(isA<StateError>()),
+      expect(
+        findById(
+          repo.snapshot.commissionAssessments,
+          created.assessmentId,
+        )!.commissionStatus,
+        'PAID',
       );
     },
   );
 
   test('partial then final refund reverses all commission and clears refundable cash', () async {
     final repo = MockAppRepository();
-    final created = await mode2(repo, key: 'final-refund');
+    final created = await mode2(repo, 'final-refund');
     await refund(repo, created.payment.id, '40000');
     await refund(repo, created.payment.id, '60000');
     final payment = findById(repo.snapshot.payments, created.payment.id)!;
@@ -232,7 +246,7 @@ void main() {
 
   test('over-refund is rejected before any state mutation', () async {
     final repo = MockAppRepository();
-    final created = await mode2(repo, key: 'over-refund');
+    final created = await mode2(repo, 'over-refund');
     await expectLater(
       refund(repo, created.payment.id, '100001'),
       throwsA(isA<RangeError>()),
@@ -246,7 +260,7 @@ void main() {
     'invoice adjustment and post-payment credit note remain distinct reactions',
     () async {
       final repo = MockAppRepository();
-      final unpaid = await mode2(repo, key: 'adjustment-extra');
+      final unpaid = await mode2(repo, 'adjustment-extra');
       final invoice = await repo.generateInvoice('biz-kanso', [
         unpaid.assessment.id,
       ]);
@@ -256,7 +270,7 @@ void main() {
       expect(invoice.invoiceStatus, 'ADJUSTED');
       expect(adjusted.creditNote, isNull);
 
-      final paid = await mode2(repo, key: 'credit-extra');
+      final paid = await mode2(repo, 'credit-extra');
       final paidInvoice = await repo.generateInvoice('biz-kanso', [
         paid.assessment.id,
       ]);
@@ -271,18 +285,14 @@ void main() {
 
   test('merchant credits are isolated by business and currency', () async {
     final repo = MockAppRepository();
-    final first = await mode2(repo, key: 'credit-isolation-extra');
+    final first = await mode2(repo, 'credit-isolation-extra');
     final invoice = await repo.generateInvoice('biz-kanso', [
       first.assessment.id,
     ]);
     await repo.markInvoicePaid(invoice.id);
     final result = await refund(repo, first.payment.id, '30000');
     result.creditNote!.currencyCode = 'USD';
-    final second = await mode2(
-      repo,
-      key: 'credit-isolation-next',
-      amount: '50000',
-    );
+    final second = await mode2(repo, 'credit-isolation-next', amount: '50000');
     final next = await repo.generateInvoice('biz-kanso', [
       second.assessment.id,
     ]);
@@ -325,13 +335,9 @@ void main() {
     'duplicate operations cannot create duplicate financial effects',
     () async {
       final repo = MockAppRepository();
-      final created = await mode2(repo, key: 'duplicate-op');
-      final reused = await repo.submitTransaction(
-        intentKey: 'duplicate-op',
-        businessId: 'biz-kanso',
-      );
-      expect(reused.reused, isTrue);
-      expect(reused.order!.id, created.assessment.orderId);
+      final created = await mode2(repo, 'duplicate-op');
+      final reused = await mode2(repo, 'duplicate-op');
+      expect(reused.assessment.id, created.assessment.id);
       expect(repo.snapshot.orders.length, 6);
       final invoice = await repo.generateInvoice('biz-kanso', [
         created.assessment.id,
@@ -367,46 +373,62 @@ void main() {
 
   test('expired membership and QR verification do not authorize duplicate redemption', () async {
     final repo = MockAppRepository();
+    await repo.setActiveRole(DemoRole.partner);
+    final jordan = await repo.verifyQrToken(
+      tokenId: 'vq_2b8e54a9c1f0736de5aa',
+      operatorBusinessId: 'biz-kanso',
+    );
+    expect(jordan.identityVerified, isTrue);
+    expect(jordan.offersEligible, isFalse);
     await expectLater(
       repo.redeemBenefit(
-        memberId: 'mem-jordan',
+        tokenId: 'vq_2b8e54a9c1f0736de5aa',
         businessId: 'biz-kanso',
         redemptionReference: 'redeem-jordan',
       ),
       throwsA(isA<StateError>()),
     );
-    final redeemed = await repo.redeemBenefit(
-      memberId: 'mem-alex',
-      businessId: 'biz-kanso',
-      redemptionReference: 'redeem-alex-1',
+    final alex = await repo.verifyQrToken(
+      tokenId: 'vq_7f3a91c2d84e6b05e91a',
+      operatorBusinessId: 'biz-kanso',
     );
-    expect(redeemed, 'redeem-alex-1');
+    expect(alex.identityVerified, isTrue);
+    await repo.redeemBenefit(
+      tokenId: 'vq_7f3a91c2d84e6b05e91a',
+      businessId: 'biz-kanso',
+      redemptionReference: 'redeem-alex',
+    );
     await expectLater(
       repo.redeemBenefit(
-        memberId: 'mem-alex',
+        tokenId: 'vq_7f3a91c2d84e6b05e91a',
         businessId: 'biz-kanso',
-        redemptionReference: 'redeem-alex-1',
+        redemptionReference: 'redeem-alex',
       ),
       throwsA(isA<StateError>()),
     );
   });
 
   test(
-    'open credits never cross business boundaries in Admin metrics',
+    'open credits never cross business or currency boundaries in Admin metrics',
     () async {
       final repo = MockAppRepository();
-      final first = await mode2(repo, key: 'metrics-isolation');
+      final first = await mode2(repo, 'metrics-isolation');
       final invoice = await repo.generateInvoice('biz-kanso', [
         first.assessment.id,
       ]);
       await repo.markInvoicePaid(invoice.id);
-      await refund(repo, first.payment.id, '30000');
+      final result = await refund(repo, first.payment.id, '30000');
+      result.creditNote!.currencyCode = 'USD';
+      await mode2(repo, 'metrics-isolation-second');
       final metrics = computeAdminMetrics(repo.snapshot);
-      expect(metrics.merchantCreditBalance, '3000');
+      expect(metrics.openMerchantCreditsMinor, '3000');
+      expect(metrics.grossReceivablesMinor, '13333');
+      expect(metrics.netReceivableExposureMinor, '13333');
       expect(
-        metrics.outstandingReceivables,
-        metrics.grossReceivables,
-        reason: 'the Kanso credit cannot reduce Northstar receivables',
+        metrics.residualCreditLiabilityMinor,
+        '3000',
+        reason:
+            'a USD credit with no VND receivable remains visible as liability',
       );
     },
   );

@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../../../app/theme/app_theme.dart';
+import '../../../domain/commission/commission.dart';
 import '../../../domain/currency/currency.dart';
 import '../../../domain/entities/entities.dart';
+import '../../../domain/entities/intents.dart';
 import '../../../domain/entitlements/entitlement.dart';
+import '../../../repositories/interfaces/app_repository.dart';
 import '../../../state/controllers/app_controller.dart';
 import '../../../state/view_models/metrics.dart';
 import '../../widgets/common.dart';
@@ -121,6 +124,8 @@ class VerifyMemberScreen extends StatefulWidget {
 
 class _VerifyMemberScreenState extends State<VerifyMemberScreen> {
   String? _selectedMemberId;
+  String _tokenInput = '';
+  QrVerificationResult? _qrResult;
 
   @override
   Widget build(BuildContext context) {
@@ -165,6 +170,51 @@ class _VerifyMemberScreenState extends State<VerifyMemberScreen> {
               .toList(),
           onChanged: (v) => setState(() => _selectedMemberId = v),
         ),
+        const SizedBox(height: 12),
+        TextField(
+          decoration: const InputDecoration(
+            labelText: 'Demo QR token ID',
+            hintText: 'vq_...',
+          ),
+          onChanged: (v) => _tokenInput = v,
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: () async {
+            try {
+              final result = await widget.controller.verifyQrToken(
+                _tokenInput.trim(),
+              );
+              setState(() => _qrResult = result);
+            } catch (_) {}
+          },
+          icon: const Icon(Icons.qr_code_scanner),
+          label: const Text('Verify token (no redemption)'),
+        ),
+        if (_qrResult != null) ...[
+          const SizedBox(height: 10),
+          SectionCard(
+            title: 'QR verification result',
+            children: [
+              InfoRow('Token valid', _qrResult!.tokenValid ? 'Yes' : 'No'),
+              InfoRow(
+                'Identified member',
+                _qrResult!.identityVerified
+                    ? '${_qrResult!.memberName} · ${_qrResult!.memberNumber}'
+                    : 'Withheld',
+              ),
+              InfoRow(
+                'Perk eligible',
+                _qrResult!.offersEligible ? 'Yes' : 'No',
+              ),
+              if (_qrResult!.reasons.isNotEmpty)
+                Text(
+                  _qrResult!.reasons.join('\n'),
+                  style: const TextStyle(color: AppTheme.danger, fontSize: 11),
+                ),
+            ],
+          ),
+        ],
         const SizedBox(height: 14),
         SectionCard(
           title: 'Independent checks',
@@ -232,9 +282,7 @@ class _QuickChargeScreenState extends State<QuickChargeScreen> {
   final _amount = TextEditingController(text: '100000');
   final _description = TextEditingController();
   String _mode = 'MODE_2_DIRECT';
-  String _feeBearer = 'UNSPECIFIED';
   bool _perk = false;
-  bool _simulateFailure = false;
   String? _intentKey;
 
   @override
@@ -289,41 +337,27 @@ class _QuickChargeScreenState extends State<QuickChargeScreen> {
               ChoiceChip(
                 label: const Text('Mode 1 · Split'),
                 selected: _mode == 'MODE_1_SPLIT',
-                onSelected: (_) => setState(() => _mode = 'MODE_1_SPLIT'),
+                onSelected: (_) => setState(() {
+                  _mode = 'MODE_1_SPLIT';
+                  _intentKey = null;
+                }),
               ),
               ChoiceChip(
                 label: const Text('Mode 2 · Direct'),
                 selected: _mode == 'MODE_2_DIRECT',
-                onSelected: (_) => setState(() => _mode = 'MODE_2_DIRECT'),
+                onSelected: (_) => setState(() {
+                  _mode = 'MODE_2_DIRECT';
+                  _intentKey = null;
+                }),
               ),
             ],
           ),
           const SizedBox(height: 12),
-          DropdownButtonFormField<String>(
-            initialValue: _feeBearer,
-            decoration: const InputDecoration(labelText: 'Provider fee bearer'),
-            items: const [
-              DropdownMenuItem(
-                value: 'UNSPECIFIED',
-                child: Text('UNSPECIFIED (default)'),
-              ),
-              DropdownMenuItem(value: 'PLATFORM', child: Text('PLATFORM')),
-              DropdownMenuItem(value: 'MERCHANT', child: Text('MERCHANT')),
-              DropdownMenuItem(value: 'CUSTOMER', child: Text('CUSTOMER')),
-              DropdownMenuItem(value: 'SHARED', child: Text('SHARED')),
-            ],
-            onChanged: (v) => setState(() => _feeBearer = v ?? 'UNSPECIFIED'),
-          ),
           CheckboxListTile(
             value: _perk,
             onChanged: (v) => setState(() => _perk = v ?? false),
             title: const Text('Apply eligible Quick Charge perk'),
             subtitle: const Text('Requires Plus tier and explicit selection'),
-          ),
-          CheckboxListTile(
-            value: _simulateFailure,
-            onChanged: (v) => setState(() => _simulateFailure = v ?? false),
-            title: const Text('Simulate merchant allocation failure (Mode 1)'),
           ),
           SectionCard(
             title: 'Snapshotted breakdown',
@@ -342,39 +376,52 @@ class _QuickChargeScreenState extends State<QuickChargeScreen> {
                       .toString(),
                 ),
               ),
-              InfoRow('Fee bearer', _feeBearer),
+              InfoRow(
+                'Fee bearer',
+                business.partnerFeeBearerPolicy ??
+                    state.config.globalFeeBearerPolicy,
+              ),
             ],
           ),
           FilledButton(
             onPressed: () async {
               try {
-                final lines = [
-                  QuoteLineInput(
-                    itemNameSnapshot: 'Quick Charge (ad-hoc)',
-                    quantity: '1',
-                    unitPriceMinor: _amount.text.trim().isEmpty
-                        ? '0'
-                        : _amount.text.trim(),
-                    lineDiscountMinor: '0',
-                    rateBpsSnapshot: rate,
-                    rateSourceSnapshot: business.customCommissionRateBps != null
-                        ? 'PARTNER_OVERRIDE'
-                        : 'GLOBAL_DEFAULT',
-                  ),
-                ];
-                final result = await widget.controller.submitTransaction(
-                  intentKey: _intentKey,
-                  orderKind: 'QUICK_CHARGE',
-                  memberId: effectiveMember.isEmpty ? null : effectiveMember,
-                  businessId: business.id,
-                  mode: _mode,
-                  lines: lines,
-                  description: _description.text.trim().isEmpty
-                      ? 'Quick Charge (ad-hoc)'
-                      : _description.text.trim(),
-                  providerFeeBearer: _feeBearer,
-                  simulateMerchantAllocationFailure: _simulateFailure,
-                );
+                _intentKey ??= createIdempotencyKey('qc');
+                final TransactionResult result;
+                if (_mode == 'MODE_2_DIRECT') {
+                  result = await widget.controller.submitMerchantAttestedSale(
+                    MerchantAttestedSaleIntent(
+                      idempotencyKey: _intentKey!,
+                      businessId: business.id,
+                      memberId: effectiveMember.isEmpty
+                          ? null
+                          : effectiveMember,
+                      amountMinor: _amount.text.trim().isEmpty
+                          ? '0'
+                          : _amount.text.trim(),
+                      reference: _description.text.trim().isEmpty
+                          ? 'Quick Charge (ad-hoc)'
+                          : _description.text.trim(),
+                    ),
+                  );
+                } else {
+                  final item = state.catalogItems.firstWhere(
+                    (i) => i.businessId == business.id,
+                    orElse: () => state.catalogItems.first,
+                  );
+                  result = await widget.controller.submitCatalogCheckout(
+                    CatalogCheckoutIntent(
+                      idempotencyKey: _intentKey!,
+                      businessId: business.id,
+                      memberId: effectiveMember.isEmpty
+                          ? null
+                          : effectiveMember,
+                      lines: [
+                        CatalogLineIntent(catalogItemId: item.id, quantity: 1),
+                      ],
+                    ),
+                  );
+                }
                 _intentKey ??= 'qc-${result.order?.id ?? ''}';
                 if (context.mounted) {
                   _showReceipt(context, result.order, result.payment);
@@ -528,6 +575,13 @@ class _PartnerTransactionsScreenState extends State<PartnerTransactionsScreen> {
             final invoice = assessment?.invoiceId == null
                 ? null
                 : findById(state.merchantInvoices, assessment!.invoiceId!);
+            final allocations = state.paymentAllocations
+                .where((a) => a.paymentId == payment?.id)
+                .toList();
+            final canAdvance =
+                payment?.paymentMode == 'MODE_1_SPLIT' &&
+                allocations.isNotEmpty &&
+                allocations.any((a) => a.allocationStatus != 'SETTLED');
             return Card(
               child: ListTile(
                 contentPadding: const EdgeInsets.all(14),
@@ -546,6 +600,17 @@ class _PartnerTransactionsScreenState extends State<PartnerTransactionsScreen> {
                       StatusChip(assessment.commissionStatus),
                     if (invoice != null) StatusChip(invoice.invoiceStatus),
                   ],
+                ),
+                trailing: SizedBox(
+                  width: 130,
+                  child: canAdvance
+                      ? OutlinedButton.icon(
+                          onPressed: () => widget.controller
+                              .advanceMode1Lifecycle(payment!.id),
+                          icon: const Icon(Icons.play_arrow, size: 16),
+                          label: const Text('Advance demo'),
+                        )
+                      : const SizedBox.shrink(),
                 ),
               ),
             );
