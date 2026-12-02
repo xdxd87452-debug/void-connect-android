@@ -43,6 +43,53 @@ class CurrencyConfig {
       known.any((c) => c.code == code && c.enabled);
 }
 
+/// Validated currency identity backed by the central registry. Reporting and
+/// logging accept this value object rather than arbitrary currency strings, so
+/// an unknown code fails at the boundary instead of being silently formatted as
+/// the default currency.
+class CurrencyCode {
+  const CurrencyCode._(this.code);
+
+  final String code;
+
+  static const CurrencyCode vnd = CurrencyCode._('VND');
+  static const CurrencyCode usd = CurrencyCode._('USD');
+
+  static const List<CurrencyCode> known = [vnd, usd];
+
+  /// Accepts a [CurrencyCode] or a string. Throws for anything outside the
+  /// registry — there is deliberately no silent fallback.
+  static CurrencyCode of(Object? value) {
+    final resolved = tryOf(value);
+    if (resolved == null) {
+      throw ArgumentError('Unsupported currency code: $value');
+    }
+    return resolved;
+  }
+
+  static CurrencyCode? tryOf(Object? value) {
+    if (value is CurrencyCode) return value;
+    final normalized = (value ?? '').toString().trim().toUpperCase();
+    for (final candidate in known) {
+      if (candidate.code == normalized) return candidate;
+    }
+    return null;
+  }
+
+  CurrencyConfig get config => CurrencyConfig.of(code);
+
+  bool get enabled => config.enabled;
+
+  @override
+  String toString() => code;
+
+  @override
+  bool operator ==(Object other) => other is CurrencyCode && other.code == code;
+
+  @override
+  int get hashCode => code.hashCode;
+}
+
 /// Exact integer minor-unit conversion. Never uses floating point.
 BigInt toMinor(Object value, [String label = 'amount']) {
   if (value is BigInt) return value;
@@ -68,10 +115,10 @@ String sumMinor(Iterable<Object> values) {
 }
 
 /// BigInt-safe display grouping with no Number conversion or exponent output.
-String formatMoney(
-  Object value, [
-  CurrencyConfig currency = CurrencyConfig.vnd,
-]) {
+///
+/// The currency is a required argument on purpose: there is no default, so a
+/// caller cannot render a minor-unit amount in the wrong currency by omission.
+String formatMoney(Object value, CurrencyConfig currency) {
   final amount = toMinor(value, 'formatMoney');
   final negative = amount.isNegative;
   final digits = amount.abs().toString();
@@ -103,3 +150,8 @@ String formatRate(Object rateBps) {
   }
   return '$bps bps';
 }
+
+/// Formats an amount in the currency named by [currencyCode]. An unknown code
+/// throws rather than silently rendering in the default currency.
+String formatMoneyIn(Object value, Object? currencyCode) =>
+    formatMoney(value, CurrencyCode.of(currencyCode).config);

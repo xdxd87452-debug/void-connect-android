@@ -6,7 +6,7 @@ import 'services/logging/redacted_logger.dart';
 import 'state/controllers/app_controller.dart';
 
 void main() {
-  RedactedLogger.info('app_start');
+  RedactedLogger.info(DemoLogEvent.appStart);
   final repository = MockAppRepository();
   final controller = AppController(repository: repository);
   runApp(VoidConnectApp(controller: controller));

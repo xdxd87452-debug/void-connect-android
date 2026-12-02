@@ -1,16 +1,41 @@
 import 'package:flutter/foundation.dart';
 
 import '../../domain/entities/entities.dart';
+import '../../domain/entities/intents.dart';
 import '../../domain/enums/enums.dart';
 import '../../domain/financial_engine/refund.dart';
 import '../../repositories/interfaces/app_repository.dart';
+import '../../repositories/interfaces/lifecycle_intents.dart';
+import '../../repositories/mock/mock_repository.dart';
 
 /// UI talks only to this controller. Financial decisions stay in the domain
 /// layer; the controller merely forwards intents and publishes state changes.
 class AppController extends ChangeNotifier {
-  AppController({required this.repository});
+  AppController({
+    required this.repository,
+    ProviderEventRepository? providerEvents,
+    SystemSettlementRepository? systemEvents,
+    DemoLifecycleSimulator? simulator,
+  }) : providerEvents =
+           providerEvents ??
+           (repository is ProviderEventRepository
+               ? repository as ProviderEventRepository
+               : null),
+       systemEvents =
+           systemEvents ??
+           (repository is SystemSettlementRepository
+               ? repository as SystemSettlementRepository
+               : null),
+       simulator =
+           simulator ??
+           (repository is DemoLifecycleSimulator
+               ? repository as DemoLifecycleSimulator
+               : null);
 
   final AppRepository repository;
+  final ProviderEventRepository? providerEvents;
+  final SystemSettlementRepository? systemEvents;
+  final DemoLifecycleSimulator? simulator;
   String? _lastError;
   String? _lastMessage;
   bool _busy = false;
@@ -81,15 +106,29 @@ class AppController extends ChangeNotifier {
     'Membership status updated',
   );
 
+  Future<QrVerificationResult> verifyQrToken(String tokenId) => _run(
+    () => repository.verifyQrToken(tokenId: tokenId),
+    'QR token verified (no benefit consumed)',
+  );
+
+  Future<void> expireQrToken(String tokenId) => _run(
+    () => simulator?.expireQrToken(tokenId) ?? Future.value(),
+    'Demo QR token expired',
+  );
+
   Future<String?> redeemBenefit({
-    required String memberId,
+    required String tokenId,
     required String businessId,
+    required String offerId,
     required String redemptionReference,
+    required String idempotencyKey,
   }) => _run(
     () => repository.redeemBenefit(
-      memberId: memberId,
+      tokenId: tokenId,
       businessId: businessId,
+      offerId: offerId,
       redemptionReference: redemptionReference,
+      idempotencyKey: idempotencyKey,
     ),
     'Benefit redeemed once against the unique reference',
   );
@@ -97,6 +136,11 @@ class AppController extends ChangeNotifier {
   Future<void> setGlobalRate(Object bps) => _run(
     () => repository.setGlobalDefaultRate(bps),
     'Global commission rate updated',
+  );
+
+  Future<void> setGlobalFeeBearerPolicy(String policy) => _run(
+    () => repository.setGlobalFeeBearerPolicy(policy),
+    'Global fee bearer policy updated',
   );
 
   Future<void> updateCategory(String id, Object? bps) => _run(
@@ -125,51 +169,22 @@ class AppController extends ChangeNotifier {
 
   Future<void> clearCart() => _run(repository.clearCart, 'Cart cleared');
 
-  Future<TransactionResult> submitTransaction({
-    String? intentKey,
-    String? existingOrderId,
-    String orderKind = 'CART',
-    String? memberId,
-    required String businessId,
-    String mode = 'MODE_1_SPLIT',
-    List<QuoteLineInput> lines = const [],
-    String description = '',
-    Object providerFeeMinor = '0',
-    String providerFeeBearer = 'UNSPECIFIED',
-    bool simulateMerchantAllocationFailure = false,
-  }) => _run(
-    () => repository.submitTransaction(
-      intentKey: intentKey,
-      existingOrderId: existingOrderId,
-      orderKind: orderKind,
-      memberId: memberId,
-      businessId: businessId,
-      mode: mode,
-      lines: lines,
-      description: description,
-      providerFeeMinor: providerFeeMinor,
-      providerFeeBearer: providerFeeBearer,
-      simulateMerchantAllocationFailure: simulateMerchantAllocationFailure,
-    ),
+  Future<TransactionResult> submitCatalogCheckout(
+    CatalogCheckoutIntent intent,
+  ) => _run(
+    () => repository.submitCatalogCheckout(intent),
     'Simulated capture recorded — no real money moved',
   );
 
-  Future<Order> createDraftOrder({
-    required String orderKind,
-    required String memberId,
-    required String businessId,
-    required List<QuoteLineInput> lines,
-    required String description,
-  }) => _run(
-    () => repository.createDraftOrder(
-      orderKind: orderKind,
-      memberId: memberId,
-      businessId: businessId,
-      lines: lines,
-      description: description,
-    ),
-    'Draft order created',
+  Future<TransactionResult> submitMerchantAttestedSale(
+    MerchantAttestedSaleIntent intent,
+  ) => _run(
+    () => repository.submitMerchantAttestedSale(intent),
+    'Simulated merchant-confirmed sale recorded — no real money moved',
   );
+
+  Future<Order> createDraftOrder(CatalogCheckoutIntent intent) =>
+      _run(() => repository.createDraftOrder(intent), 'Draft order created');
 
   Future<Payment> recordFailedAttempt(
     String orderId, {
@@ -181,12 +196,33 @@ class AppController extends ChangeNotifier {
 
   Future<PaymentAllocation> reconcileAllocation(String id, Object actual) =>
       _run(
-        () => repository.reconcileAllocation(id, actual),
-        'Allocation reconciled',
+        () => (repository as MockAppRepository).reconcileAllocation(id, actual),
+        'Legacy allocation reconciled',
       );
 
   Future<Order> flagDispute(String orderId) =>
       _run(() => repository.flagDispute(orderId), 'Order flagged as disputed');
+
+  Future<TransactionResultWithIds?> advanceMode1Lifecycle(String paymentId) =>
+      _run(() async {
+        if (simulator == null) return null;
+        await simulator!.simulateRoutingAcknowledgement(paymentId);
+        await simulator!.simulateVoidSettlement(paymentId);
+        await simulator!.simulateMerchantSettlement(paymentId);
+        return TransactionResultWithIds(
+          orderId: paymentId,
+          paymentId: paymentId,
+          assessmentId: '',
+          paymentStatus: 'SUCCEEDED',
+          allocationStatuses: state.paymentAllocations
+              .where((a) => a.paymentId == paymentId)
+              .map((a) => a.allocationStatus)
+              .toList(),
+          assessmentStatus: state.commissionAssessments
+              .firstWhere((a) => a.paymentId == paymentId)
+              .commissionStatus,
+        );
+      }, 'Demo Mode 1 lifecycle advanced — no real settlement occurred');
 
   Future<RefundResult> executeRefund({
     required String paymentId,

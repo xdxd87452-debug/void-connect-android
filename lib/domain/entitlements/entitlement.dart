@@ -1,4 +1,56 @@
+import '../entities/entities.dart';
 import '../enums/enums.dart';
+
+/// Repository/domain-level verification snapshot over seeded state. This is the
+/// Gate 1 equivalent of the reference `verificationSnapshot` selector.
+EntitlementSnapshot verificationSnapshot(
+  AppState state,
+  String memberId, {
+  bool requirePosVerification = true,
+  DateTime? now,
+}) {
+  final member = byId(state.members, memberId);
+  Membership? membership;
+  for (final m in state.memberships) {
+    if (m.memberId == memberId) {
+      membership = m;
+      break;
+    }
+  }
+  MembershipCard? card;
+  for (final c in state.membershipCards) {
+    if (c.memberId == memberId) {
+      card = c;
+      break;
+    }
+  }
+  QrToken? token;
+  if (card != null) {
+    for (final t in state.qrTokens) {
+      if (t.cardId == card.id &&
+          t.status == 'ACTIVE' &&
+          (t.expiresAt == null ||
+              (now ?? DateTime.now()).toUtc().toIso8601String().compareTo(
+                    t.expiresAt!,
+                  ) <
+                  0)) {
+        token = t;
+        break;
+      }
+    }
+  }
+  return evaluateEntitlement(
+    memberExists: member != null,
+    memberStatus: member?.status,
+    membershipStatus: membership?.status,
+    validFrom: membership?.validFrom,
+    validUntil: membership?.validUntil,
+    cardStatus: card?.status,
+    tokenStatus: token?.status ?? (card == null ? null : 'REVOKED'),
+    requirePosVerification: requirePosVerification,
+    now: now,
+  );
+}
 
 /// Five independent checks. A successful identity scan never consumes a perk.
 class EntitlementSnapshot {

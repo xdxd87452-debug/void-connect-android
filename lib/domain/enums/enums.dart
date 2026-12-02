@@ -7,7 +7,7 @@ enum MembershipStatus { ACTIVE, EXPIRED, REVOKED, PENDING }
 
 enum CardStatus { ACTIVE, REVOKED }
 
-enum TokenStatus { ACTIVE, REVOKED }
+enum TokenStatus { ACTIVE, EXPIRED, REVOKED }
 
 enum BusinessStatus { APPROVED, PENDING, REJECTED, SUSPENDED }
 
@@ -35,7 +35,32 @@ enum PaymentStatus {
   DISPUTED,
 }
 
-enum VerificationLevel { UNVERIFIED, PROVIDER_VERIFIED, MERCHANT_CONFIRMED }
+/// How a payment's captured state was established.
+///
+/// `PROVIDER_VERIFIED` is retained only so historical seed rows keep the label
+/// they were recorded with. Gate 1 has no payment provider, so no *new* record
+/// may claim it; new captures use the explicit `DEMO_*` values.
+enum VerificationLevel {
+  UNVERIFIED,
+  PROVIDER_VERIFIED,
+  MERCHANT_CONFIRMED,
+  DEMO_SIMULATED,
+  DEMO_PROVIDER_EVENT,
+}
+
+/// Truthful origin of a payment record. Every payment must state where its
+/// captured state came from; there is no default, so a new construction site
+/// cannot silently inherit a misleading provenance.
+enum CaptureSource { DEMO_SIMULATED, DEMO_PROVIDER_EVENT, LEGACY_SEED }
+
+/// Outcome of a benefit redemption attempt. Only `SUCCEEDED` rows consume an
+/// offer-scoped allowance or reserve a redemption reference.
+enum RedemptionOutcome { SUCCEEDED, REJECTED }
+
+/// Idempotency lifecycle. A `CLAIMED` record means an attempt owns the key but
+/// has not produced a durable result yet, so a replay must not be served from
+/// it. Only `COMPLETED` records are replayable.
+enum IdempotencyStatus { CLAIMED, COMPLETED }
 
 enum AllocationStatus { PENDING, PROCESSING, SETTLED, RECONCILIATION_REQUIRED }
 

@@ -49,7 +49,10 @@ void main() {
     expect(formatted, '₫900,719,925,474,099,300');
     expect(formatted, isNot(contains('e')));
     expect(formatted, isNot(contains('+')));
-    expect(formatMoney(result.merchantNetMinor), '₫810,647,932,926,689,370');
+    expect(
+      formatMoney(result.merchantNetMinor, CurrencyConfig.vnd),
+      '₫810,647,932,926,689,370',
+    );
     expect(sumMinor([huge, '1']), '900719925474099301');
   });
 

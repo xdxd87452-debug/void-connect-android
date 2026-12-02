@@ -180,11 +180,28 @@ Supabase Auth, verified TOTP MFA, JWT validation, session revocation, RLS/grants
 
 ---
 
-## 7. Commands
+## 7. Gate 1 remediation (AUDIT-01 through AUDIT-09)
+
+- **AUDIT-01 / AUDIT-08:** User-facing intents are now `CatalogCheckoutIntent` (catalog item IDs + quantities + optional offer ID) and `MerchantAttestedSaleIntent` (merchant-attested amount + reference). Prices, commission snapshots, fee bearers, currency, settlement amounts and statuses are resolved authoritatively by the repository/domain. Client-supplied actor/business context remains a visibly non-authoritative demo selector.
+- **Request fingerprinting:** A canonical fingerprint covers operation type, actor, business, idempotency key, normalized intent lines/amount/reference, offer ID and currency assertion. Same key + same intent returns the original outcome; same key + different intent throws `IDEMPOTENCY_CONFLICT`. Cross-actor/business/operation reuse is rejected.
+- **Fee policy:** `PARTNER_FEE_POLICY > GLOBAL_FEE_POLICY > UNSPECIFIED`, snapshotted on the payment. Fee amount remains informational (`0` in Gate 1), never proof of provider settlement.
+- **AUDIT-03 / AUDIT-06:** Fresh Mode 1 transactions follow `CAPTURE (SUCCEEDED, allocations PENDING, assessment ACCRUED) → ROUTING ACK (PROCESSING / RECONCILIATION_REQUIRED, no journal) → VOID SETTLEMENT (exact amount, assessment PAID, balanced journal)`. Merchant settlement is independent. Provider-event, system-settlement and `DEMO / PROTOTYPE ONLY` simulator interfaces are separate. Seed `VC-000243` remains the historical settled scenario. This intentionally deviates from the legacy HTML/Vite behavior, which settled the Void allocation at capture.
+- **AUDIT-04:** Admin metrics aggregate by `(businessId, currencyCode)` and expose `grossReceivablesMinor`, `openMerchantCreditsMinor`, `netReceivableExposureMinor` and `residualCreditLiabilityMinor`. Excess credit is shown as liability, not clamped away.
+- **AUDIT-05:** Restored substantive assertions for expired membership verification, entitlement before/after card revocation, and direct invoiceability decisions via public domain selectors. All 33 reference test identities remain present.
+- **AUDIT-02:** `RedactedLogger` is an allowlisted structured logger: enumerated events, constrained metadata keys/values, no free-form messages, no raw exception text, no PII/token fields.
+- **AUDIT-07:** `verifyQrToken(tokenId, operatorBusinessId)` requires an active approved partner business context, identifies the member without redeeming, and distinguishes valid/expired/revoked tokens. `redeemBenefit` re-verifies token and entitlement atomically and rejects duplicate references.
+- **AUDIT-09:** Release builds no longer fall back to debug signing. Missing `android/key.properties` fails with `Release signing configuration is missing`. Keystores and `key.properties` are Git-ignored. Debug builds remain unchanged.
+- Tests after remediation: **69/69** (13 calculator parity, 20 lifecycle parity, 15 additional domain, 12 remediation/security, 9 widget). Integration tests are committed but not device-executed.
+
+---
+
+## 8. Commands
 
 ```bash
 flutter analyze
+dart format --output=none --set-exit-if-changed .
 flutter test
 flutter build apk --debug
+flutter build apk --release   # expected to fail without release signing
 flutter test integration_test/app_test.dart -d <device-id>
 ```

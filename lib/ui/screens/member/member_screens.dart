@@ -4,6 +4,9 @@ import '../../../app/theme/app_theme.dart';
 import '../../../domain/commission/commission.dart';
 import '../../../domain/currency/currency.dart';
 import '../../../domain/entities/entities.dart';
+import '../../../domain/entities/intents.dart';
+import '../../../repositories/interfaces/app_repository.dart';
+import '../../../services/logging/redacted_logger.dart';
 import '../../../state/controllers/app_controller.dart';
 import '../../../state/view_models/metrics.dart';
 import '../../widgets/common.dart';
@@ -78,7 +81,10 @@ class MemberHomeScreen extends StatelessWidget {
                     .map(
                       (o) => InfoRow(
                         '${o.displayId} · ${o.orderStatus.replaceAll('_', ' ')}',
-                        formatMoney(o.customerPayableMinor),
+                        formatMoney(
+                          o.customerPayableMinor,
+                          CurrencyConfig.of(o.currencyCode),
+                        ),
                       ),
                     )
                     .toList(),
@@ -229,7 +235,7 @@ class BusinessDetailScreen extends StatelessWidget {
                       style: const TextStyle(color: Colors.white),
                     ),
                     subtitle: Text(
-                      '${item.itemKind} · ${formatMoney(item.priceMinor)}',
+                      '${item.itemKind} · ${formatMoney(item.priceMinor, CurrencyConfig.of(item.currencyCode))}',
                       style: const TextStyle(
                         color: AppTheme.muted,
                         fontSize: 11,
@@ -284,24 +290,12 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   Widget build(BuildContext context) {
     final state = widget.controller.state;
     final cart = state.cart;
-    final inputs = cart
-        .map(
-          (c) => QuoteLineInput(
-            catalogItemId: c.catalogItemId,
-            itemNameSnapshot: c.itemNameSnapshot,
-            quantity: c.quantity,
-            unitPriceMinor: c.unitPriceMinor,
-            lineDiscountMinor: c.lineDiscountMinor,
-            rateBpsSnapshot: _resolvedRate(
-              state,
-              c.businessId,
-              c.catalogItemId,
-            ),
-            rateSourceSnapshot: 'GLOBAL_DEFAULT',
-          ),
-        )
-        .toList();
     final quote = cart.isEmpty ? null : quoteCartForDisplay(state, cart);
+    // A cart is single-currency by construction (quoteCart rejects mixed
+    // currencies), so the first entry names the currency for every quote figure.
+    final quoteCurrency = cart.isEmpty
+        ? CurrencyConfig.vnd
+        : CurrencyConfig.of(cart.first.currencyCode);
     return Scaffold(
       appBar: AppBar(title: const Text('Cart & checkout')),
       body: ListView(
@@ -319,7 +313,10 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                   .map(
                     (c) => InfoRow(
                       '${c.itemNameSnapshot} × ${c.quantity}',
-                      formatMoney(c.unitPriceMinor),
+                      formatMoney(
+                        c.unitPriceMinor,
+                        CurrencyConfig.of(c.currencyCode),
+                      ),
                     ),
                   )
                   .toList(),
@@ -327,11 +324,26 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
             SectionCard(
               title: 'Quote (simulated)',
               children: [
-                InfoRow('Subtotal', formatMoney(quote!['subtotal']!)),
-                InfoRow('Commission base', formatMoney(quote['base']!)),
-                InfoRow('Void commission', formatMoney(quote['commission']!)),
-                InfoRow('Merchant net', formatMoney(quote['net']!)),
-                InfoRow('Customer payable', formatMoney(quote['payable']!)),
+                InfoRow(
+                  'Subtotal',
+                  formatMoney(quote!['subtotal']!, quoteCurrency),
+                ),
+                InfoRow(
+                  'Commission base',
+                  formatMoney(quote['base']!, quoteCurrency),
+                ),
+                InfoRow(
+                  'Void commission',
+                  formatMoney(quote['commission']!, quoteCurrency),
+                ),
+                InfoRow(
+                  'Merchant net',
+                  formatMoney(quote['net']!, quoteCurrency),
+                ),
+                InfoRow(
+                  'Customer payable',
+                  formatMoney(quote['payable']!, quoteCurrency),
+                ),
               ],
             ),
             const Text('Payment mode', style: TextStyle(color: AppTheme.muted)),
@@ -342,12 +354,18 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                 ChoiceChip(
                   label: const Text('Mode 1 · Split'),
                   selected: _mode == 'MODE_1_SPLIT',
-                  onSelected: (_) => setState(() => _mode = 'MODE_1_SPLIT'),
+                  onSelected: (_) => setState(() {
+                    _mode = 'MODE_1_SPLIT';
+                    _intentKey = null;
+                  }),
                 ),
                 ChoiceChip(
                   label: const Text('Mode 2 · Direct'),
                   selected: _mode == 'MODE_2_DIRECT',
-                  onSelected: (_) => setState(() => _mode = 'MODE_2_DIRECT'),
+                  onSelected: (_) => setState(() {
+                    _mode = 'MODE_2_DIRECT';
+                    _intentKey = null;
+                  }),
                 ),
               ],
             ),
@@ -355,19 +373,63 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
             FilledButton(
               onPressed: () async {
                 try {
-                  final result = await widget.controller.submitTransaction(
-                    intentKey: _intentKey,
-                    memberId: state.activeMemberId,
-                    businessId: cart.first.businessId,
-                    mode: _mode,
-                    lines: inputs,
-                    description: 'Cart checkout (demo)',
+                  _intentKey ??= createIdempotencyKey('checkout');
+                  final TransactionResult result;
+                  if (_mode == 'MODE_1_SPLIT') {
+                    result = await widget.controller.submitCatalogCheckout(
+                      CatalogCheckoutIntent(
+                        idempotencyKey: _intentKey!,
+                        businessId: cart.first.businessId,
+                        memberId: state.activeMemberId,
+                        lines: cart
+                            .map(
+                              (c) => CatalogLineIntent(
+                                catalogItemId: c.catalogItemId,
+                                quantity: int.tryParse(c.quantity) ?? 1,
+                              ),
+                            )
+                            .toList(),
+                      ),
+                    );
+                  } else {
+                    result = await widget.controller.submitMerchantAttestedSale(
+                      MerchantAttestedSaleIntent(
+                        idempotencyKey: _intentKey!,
+                        businessId: cart.first.businessId,
+                        memberId: state.activeMemberId,
+                        amountMinor: quote['payable']!,
+                        reference: 'Cart checkout — merchant confirmed',
+                      ),
+                    );
+                  }
+                  if (context.mounted) {
+                    _showReceipt(
+                      context,
+                      result.order,
+                      payment: result.payment,
+                    );
+                  }
+                } catch (_) {
+                  // The controller has already published a typed message that
+                  // the shell renders. The rejection is also recorded here as a
+                  // closed-allowlist event, so a failure is never silent and no
+                  // free-form exception text is logged.
+                  RedactedLogger.info(
+                    DemoLogEvent.clientActionRejected,
+                    LogFields()
+                        .operation('DEMO_CAPTURE')
+                        .outcome('REJECTED')
+                        .currency(cart.first.currencyCode),
                   );
-                  _intentKey ??= 'checkout-${result.order?.id ?? ''}';
-                  if (context.mounted) _showReceipt(context, result.order);
-                } catch (_) {}
+                }
               },
               child: const Text('Capture simulated payment'),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Demo-only action: records a local simulated capture. No payment '
+              'provider is contacted and no money moves.',
+              style: TextStyle(color: AppTheme.muted, fontSize: 11),
             ),
           ],
         ],
@@ -375,7 +437,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     );
   }
 
-  void _showReceipt(BuildContext context, Order? order) {
+  void _showReceipt(BuildContext context, Order? order, {Payment? payment}) {
     showModalBottomSheet(
       context: context,
       backgroundColor: AppTheme.panel,
@@ -397,8 +459,22 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
               order?.displayId ?? '—',
               style: const TextStyle(color: Colors.white, fontSize: 20),
             ),
-            InfoRow('Payable', formatMoney(order?.customerPayableMinor ?? '0')),
+            InfoRow(
+              'Payable',
+              formatMoney(
+                order?.customerPayableMinor ?? '0',
+                CurrencyConfig.of(
+                  order?.currencyCode ?? CurrencyConfig.vnd.code,
+                ),
+              ),
+            ),
             InfoRow('Status', order?.orderStatus ?? '—'),
+            InfoRow(
+              'Capture provenance',
+              payment == null
+                  ? '—'
+                  : '${payment.captureSource.name} · ${payment.verificationLevel}',
+            ),
             const SizedBox(height: 10),
             const Text(
               'No real money was transferred.',
@@ -684,7 +760,7 @@ class ActivityScreen extends StatelessWidget {
               child: ListTile(
                 contentPadding: const EdgeInsets.all(14),
                 title: Text(
-                  '${o.displayId} · ${formatMoney(o.customerPayableMinor)}',
+                  '${o.displayId} · ${formatMoney(o.customerPayableMinor, CurrencyConfig.of(o.currencyCode))}',
                   style: const TextStyle(color: Colors.white),
                 ),
                 subtitle: Wrap(
@@ -721,8 +797,20 @@ class ActivityScreen extends StatelessWidget {
               'Receipt ${order.displayId}',
               style: const TextStyle(color: Colors.white, fontSize: 18),
             ),
-            InfoRow('Payable', formatMoney(order.customerPayableMinor)),
-            InfoRow('Commission base', formatMoney(order.commissionBaseMinor)),
+            InfoRow(
+              'Payable',
+              formatMoney(
+                order.customerPayableMinor,
+                CurrencyConfig.of(order.currencyCode),
+              ),
+            ),
+            InfoRow(
+              'Commission base',
+              formatMoney(
+                order.commissionBaseMinor,
+                CurrencyConfig.of(order.currencyCode),
+              ),
+            ),
             InfoRow('Payment mode', payment?.paymentMode ?? 'none'),
             InfoRow('Verification', payment?.verificationLevel ?? 'none'),
             InfoRow('Refunded', payment?.cumulativeRefundedMinor ?? '0'),

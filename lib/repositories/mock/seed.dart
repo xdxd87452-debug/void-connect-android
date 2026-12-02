@@ -1,6 +1,7 @@
 import '../../domain/commission/commission.dart';
 import '../../domain/entities/config.dart';
 import '../../domain/entities/entities.dart';
+import '../../domain/enums/enums.dart';
 
 AssessmentLine assessmentLineFromMap(Map<String, dynamic> map) =>
     AssessmentLine(
@@ -333,6 +334,7 @@ AppState createSeedState() {
       discountValueMinor: '0',
       quickChargeEligible: false,
       label: '10% off every item for Plus members',
+      maxRedemptionsPerMember: null,
     ),
     MemberOffer(
       id: 'offer-north-core',
@@ -344,6 +346,7 @@ AppState createSeedState() {
       discountValueMinor: '50000',
       quickChargeEligible: true,
       label: '₫50,000 off for Core members',
+      maxRedemptionsPerMember: null,
     ),
     MemberOffer(
       id: 'offer-north-plus',
@@ -355,6 +358,7 @@ AppState createSeedState() {
       discountValueMinor: '50000',
       quickChargeEligible: true,
       label: '₫50,000 off for Plus members',
+      maxRedemptionsPerMember: null,
     ),
     MemberOffer(
       id: 'offer-atlas-plus',
@@ -366,6 +370,7 @@ AppState createSeedState() {
       discountValueMinor: '0',
       quickChargeEligible: false,
       label: '15% off for Plus members',
+      maxRedemptionsPerMember: null,
     ),
   ];
 
@@ -562,6 +567,9 @@ AppState createSeedState() {
     providerFeeMinor: fee,
     providerFeeBearer: bearer,
     verificationLevel: level,
+    // Historical rows keep the verification label they were recorded with and
+    // declare themselves as seed provenance rather than a live capture.
+    captureSource: CaptureSource.LEGACY_SEED,
     paymentStatus: status,
     originalRefundableMinor: amount,
     cumulativeRefundedMinor: '0',
@@ -910,6 +918,10 @@ AppState createSeedState() {
       reason: null,
     ),
   ];
+  // Historical idempotency bookkeeping. These rows predate the canonical
+  // namespace model, so they are stored under an explicitly legacy namespace
+  // that `_namespace()` can never produce (it emits canonical JSON). They
+  // therefore preserve history without ever being replayable by a live intent.
   final idempotency = <String, IdempotencyRecord>{
     for (final entry in [
       ['seed-intent-241', 'order-241', 'pay-241'],
@@ -918,11 +930,15 @@ AppState createSeedState() {
       ['seed-intent-244', 'order-244', 'pay-244'],
       ['seed-intent-245', 'order-245', 'pay-245'],
     ])
-      entry[0]: IdempotencyRecord(
-        status: 'SUCCEEDED',
+      'legacy-seed::${entry[0]}': IdempotencyRecord(
+        namespace: 'legacy-seed::${entry[0]}',
+        operation: 'LEGACY_SEED',
+        status: IdempotencyStatus.COMPLETED,
+        fingerprint: 'legacy:${entry[0]}',
         orderId: entry[1],
         paymentId: entry[2],
         createdAt: '2026-05-22T00:00:00Z',
+        completedAt: '2026-05-22T00:00:00Z',
       ),
   };
 
@@ -947,6 +963,7 @@ AppState createSeedState() {
     merchantInvoices: [],
     invoiceAdjustments: [],
     merchantCreditNotes: [],
+    benefitRedemptions: [],
     refunds: [],
     refundLineAllocations: [],
     ledgerJournals: journals,

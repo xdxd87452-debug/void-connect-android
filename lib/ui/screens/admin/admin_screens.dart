@@ -12,7 +12,7 @@ class AdminOverviewScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final m = computeAdminMetrics(controller.state);
+    final report = computeAdminReport(controller.state);
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 90),
       children: [
@@ -25,46 +25,78 @@ class AdminOverviewScreen extends StatelessWidget {
           'Lightweight demo inspection only. Production administration remains a separate web portal.',
           style: TextStyle(color: AppTheme.muted, fontSize: 12),
         ),
+        const SizedBox(height: 6),
+        Text(
+          '${report.totalMembers} members · ${report.activeMemberships} active memberships · '
+          '${report.approvedPartners} approved partners · ${report.pendingApplications} pending',
+          style: const TextStyle(color: AppTheme.muted, fontSize: 12),
+        ),
         const SizedBox(height: 14),
-        _metricRows([
-          MetricCard(
-            label: 'Commission accrued',
-            value: formatMoney(m.commissionAccrued),
+        // Each currency is reported independently. Amounts from different
+        // currencies are never added together.
+        for (final code in report.currencies) ...[
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Text(
+              'Reporting currency · $code',
+              style: const TextStyle(
+                color: AppTheme.mint,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ),
-          MetricCard(
-            label: 'Commission received',
-            value: formatMoney(m.commissionReceived),
-            accent: true,
-          ),
-          MetricCard(
-            label: 'Commission reversed',
-            value: formatMoney(m.commissionReversed),
-          ),
-          MetricCard(
-            label: 'Awaiting split',
-            value: formatMoney(m.commissionAwaitingSplit),
-          ),
-          MetricCard(
-            label: 'Gross receivables',
-            value: formatMoney(m.grossReceivables),
-          ),
-          MetricCard(
-            label: 'Open merchant credits',
-            value: formatMoney(m.merchantCreditBalance),
-          ),
-          MetricCard(
-            label: 'Net outstanding',
-            value: formatMoney(m.outstandingReceivables),
-          ),
-          MetricCard(
-            label: 'Reconciliation queue',
-            value: '${m.reconciliationCount}',
-          ),
-        ]),
-        const SizedBox(height: 10),
+          _metricRows(_cardsFor(report[code])),
+          const SizedBox(height: 12),
+        ],
         const DemoNotice(compact: true),
       ],
     );
+  }
+
+  List<Widget> _cardsFor(AdminMetrics m) {
+    String money(String minor) => formatMoney(minor, m.currency);
+    return [
+      MetricCard(
+        label: 'Commission accrued',
+        value: money(m.commissionAccrued),
+      ),
+      MetricCard(
+        label: 'Commission received',
+        value: money(m.commissionReceived),
+        accent: true,
+      ),
+      MetricCard(
+        label: 'Commission reversed',
+        value: money(m.commissionReversed),
+      ),
+      MetricCard(
+        label: 'Awaiting split',
+        value: money(m.commissionAwaitingSplit),
+      ),
+      MetricCard(label: 'Gross volume', value: money(m.gmv)),
+      MetricCard(
+        label: 'Gross receivables',
+        value: money(m.grossReceivablesMinor),
+        accent: true,
+      ),
+      MetricCard(
+        label: 'Open merchant credits',
+        value: money(m.openMerchantCreditsMinor),
+      ),
+      MetricCard(
+        label: 'Net exposure',
+        value: money(m.netReceivableExposureMinor),
+      ),
+      MetricCard(
+        label: 'Residual credit liability',
+        value: money(m.residualCreditLiabilityMinor),
+      ),
+      MetricCard(
+        label: 'Reconciliation queue',
+        value: '${m.reconciliationCount}',
+      ),
+    ];
   }
 }
 
@@ -101,7 +133,7 @@ class AdminFinancialsScreen extends StatelessWidget {
                           style: const TextStyle(color: Colors.white),
                         ),
                         subtitle: Text(
-                          'expected ${formatMoney(a.expectedAmountMinor)} · actual ${formatMoney(a.actualAmountMinor)}',
+                          'expected ${formatMoneyIn(a.expectedAmountMinor, a.currencyCode)} · actual ${formatMoneyIn(a.actualAmountMinor, a.currencyCode)}',
                           style: const TextStyle(
                             color: AppTheme.muted,
                             fontSize: 11,
@@ -128,8 +160,8 @@ class AdminFinancialsScreen extends StatelessWidget {
               : refunds
                     .map(
                       (r) => InfoRow(
-                        '${r.id} · ${formatMoney(r.cashRefundMinor)} cash',
-                        '${formatMoney(r.totalCommissionReversedMinor)} commission reversed',
+                        '${r.id} · ${formatMoneyIn(r.cashRefundMinor, r.currencyCode)} cash',
+                        '${formatMoneyIn(r.totalCommissionReversedMinor, r.currencyCode)} commission reversed',
                       ),
                     )
                     .toList(),
@@ -153,7 +185,7 @@ class AdminFinancialsScreen extends StatelessWidget {
                       ),
                       ...j.postings.map(
                         (p) => Text(
-                          '${p.side} ${p.account} ${formatMoney(p.amountMinor)}',
+                          '${p.side} ${p.account} ${formatMoneyIn(p.amountMinor, p.currencyCode)}',
                           style: const TextStyle(
                             color: AppTheme.muted,
                             fontSize: 10,
@@ -187,6 +219,11 @@ class _AdminCommissionsScreenState extends State<AdminCommissionsScreen> {
   Widget build(BuildContext context) {
     final state = widget.controller.state;
     final businessId = _businessId ?? state.activeBusinessId;
+    // A business transacts in exactly one currency, so credit balances are
+    // reported in that currency rather than summed across all of them.
+    final businessCurrency =
+        findById(state.businesses, businessId)?.currencyCode ??
+        CurrencyConfig.vnd.code;
     final invoiceable = state.commissionAssessments.where((a) {
       final payment = findById(state.payments, a.paymentId);
       return a.businessId == businessId &&
@@ -225,7 +262,12 @@ class _AdminCommissionsScreenState extends State<AdminCommissionsScreen> {
           }),
         ),
         const SizedBox(height: 12),
-        if (openCreditBalance(state, businessId: businessId) != '0')
+        if (openCreditBalance(
+              state,
+              businessId: businessId,
+              currencyCode: businessCurrency,
+            ) !=
+            '0')
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
@@ -233,7 +275,7 @@ class _AdminCommissionsScreenState extends State<AdminCommissionsScreen> {
               borderRadius: BorderRadius.circular(12),
             ),
             child: Text(
-              'Merchant credit available: ${formatMoney(openCreditBalance(state, businessId: businessId))}. Applied automatically to the next same-business invoice.',
+              'Merchant credit available: ${formatMoneyIn(openCreditBalance(state, businessId: businessId, currencyCode: businessCurrency), businessCurrency)}. Applied automatically to the next same-business invoice.',
               style: const TextStyle(color: AppTheme.mint, fontSize: 12),
             ),
           ),
@@ -265,7 +307,7 @@ class _AdminCommissionsScreenState extends State<AdminCommissionsScreen> {
                           ),
                         ),
                         subtitle: Text(
-                          'Remaining ${formatMoney(assessmentSummary(state, a)['remaining']!)}',
+                          'Remaining ${formatMoneyIn(assessmentSummary(state, a)['remaining']!, a.currencyCode)}',
                           style: const TextStyle(
                             color: AppTheme.muted,
                             fontSize: 11,
@@ -298,14 +340,14 @@ class _AdminCommissionsScreenState extends State<AdminCommissionsScreen> {
                       (i) => ListTile(
                         contentPadding: EdgeInsets.zero,
                         title: Text(
-                          '${i.invoiceNumber} · billed ${formatMoney(i.totalCommissionMinor)}',
+                          '${i.invoiceNumber} · billed ${formatMoneyIn(i.totalCommissionMinor, i.currencyCode)}',
                           style: const TextStyle(
                             color: Colors.white,
                             fontSize: 13,
                           ),
                         ),
                         subtitle: Text(
-                          'Adjustments ${formatMoney(i.adjustmentsMinor)} · credits ${formatMoney(i.creditAppliedMinor)} · due ${formatMoney(i.amountDueMinor)}',
+                          'Adjustments ${formatMoneyIn(i.adjustmentsMinor, i.currencyCode)} · credits ${formatMoneyIn(i.creditAppliedMinor, i.currencyCode)} · due ${formatMoneyIn(i.amountDueMinor, i.currencyCode)}',
                           style: const TextStyle(
                             color: AppTheme.muted,
                             fontSize: 11,
@@ -343,8 +385,8 @@ class _AdminCommissionsScreenState extends State<AdminCommissionsScreen> {
               : credits
                     .map(
                       (n) => InfoRow(
-                        '${n.id} · ${formatMoney(n.amountMinor)}',
-                        '${n.status} · remaining ${formatMoney(n.remainingAmountMinor)}',
+                        '${n.id} · ${formatMoneyIn(n.amountMinor, n.currencyCode)}',
+                        '${n.status} · remaining ${formatMoneyIn(n.remainingAmountMinor, n.currencyCode)}',
                       ),
                     )
                     .toList(),
