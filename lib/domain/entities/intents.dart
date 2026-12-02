@@ -6,6 +6,21 @@ import 'dart:convert';
 /// Gate 1 identifiers (`memberId`, `businessId`) are simulation metadata, not
 /// authorization controls. Gate 2 must derive the real actor from authenticated
 /// server identity.
+///
+/// Idempotency namespace: exactly `(businessId, operation, idempotencyKey)`.
+/// Member context lives in the canonical fingerprint *where it is actually
+/// modeled*: `CatalogCheckoutIntent.memberId`, `MerchantAttestedSaleIntent.memberId`
+/// and the token-derived member ID used by a redemption attempt. Reusing a key
+/// with a different member payload is therefore a fingerprint conflict, not a
+/// separate namespace.
+///
+/// Individual operator identity is absent from Gate 1. `operatorBusinessId`
+/// selects a business context, not a person, and `DemoRole` is a demo session
+/// selector rather than authorization. No synthetic operator ID is inserted into
+/// the namespace or the fingerprint, so operator identity is NOT covered by the
+/// current fingerprint. Gate 2 must derive it from authenticated server identity
+/// (`auth.uid()` in Supabase) and the business-operator authorization model, and
+/// must decide explicitly whether it belongs in the namespace or the fingerprint.
 
 enum RequestOperation {
   catalogCheckout,
@@ -99,18 +114,25 @@ String canonicalFingerprint(Object? value) {
 String intentFingerprint(Map<String, Object?> payload) =>
     canonicalFingerprint(payload);
 
-/// Canonical catalog lines: duplicates are rejected, then lines are ordered by
-/// `catalogItemId` so two intents that describe the same basket in a different
-/// order fingerprint identically.
+/// Canonical catalog lines. Empty baskets, non-positive quantities and duplicate
+/// item references are structural failures rejected before an idempotency claim
+/// exists. Surviving lines are ordered by `catalogItemId` so two intents that
+/// describe the same basket in a different order fingerprint identically.
 ///
 /// Note on ordering: the repository still materialises order items in the
 /// caller's supplied order. That is safe because a replay returns the stored
 /// completed result instead of re-materialising anything, and because duplicate
 /// item references are rejected before either path runs.
 List<Map<String, Object?>> catalogIntentLines(CatalogCheckoutIntent intent) {
+  if (intent.lines.isEmpty) {
+    throw ArgumentError('At least one catalog line is required');
+  }
   final seen = <String>{};
   final lines = <Map<String, Object?>>[];
   for (final line in intent.lines) {
+    if (line.quantity <= 0) {
+      throw RangeError('Quantity must be positive');
+    }
     if (!seen.add(line.catalogItemId)) {
       throw ArgumentError(
         'Duplicate catalog item in intent: ${line.catalogItemId}',
