@@ -387,8 +387,13 @@ class MockAppRepository
   ///    `(businessId, memberId, offerId)` — the same reference at another
   ///    business, for another member or against another offer is a different
   ///    redemption, and a different idempotency key cannot widen that scope;
-  ///  * an offer's `maxRedemptionsPerMember` caps successful redemptions per
-  ///    member for that offer only.
+  ///  * an offer's `maxRedemptionsPerMember` caps successful redemptions within
+  ///    `(businessId, memberId, offerId)` only.
+  ///
+  /// A nonblank reference is stored and fingerprinted exactly as supplied; only
+  /// blank or whitespace-only references are rejected. There is no individual
+  /// operator identity in Gate 1, so none is asserted here — see the namespace
+  /// documentation on [_namespace] and in `domain/entities/intents.dart`.
   ///
   /// Only successful rows are written, so a rejected attempt leaves no financial
   /// or entitlement state; the rejection survives on the retained idempotency
@@ -401,11 +406,13 @@ class MockAppRepository
     required String redemptionReference,
     required String idempotencyKey,
   }) async {
-    // Structural validation: a malformed request never creates a claim.
-    final reference = redemptionReference.trim();
-    if (reference.isEmpty) {
+    // Structural validation: a malformed request never creates a claim. Only a
+    // blank/whitespace-only reference is rejected; a nonblank reference is kept
+    // verbatim for both storage and fingerprinting — no trimming or normalizing.
+    if (redemptionReference.trim().isEmpty) {
       throw ArgumentError('A redemption reference is required');
     }
+    final reference = redemptionReference;
     if (idempotencyKey.trim().isEmpty) {
       throw ArgumentError('An idempotency key is required');
     }
@@ -481,12 +488,16 @@ class MockAppRepository
         throw StateError('REFERENCE_ALREADY_REDEEMED');
       }
 
+      // A successful count is scoped to exactly (businessId, memberId, offerId).
+      // Omitting the business would let a row from another business consume this
+      // offer's allowance for this member.
       final used = _state.benefitRedemptions
           .where(
             (r) =>
                 r.outcome == RedemptionOutcome.SUCCEEDED &&
-                r.offerId == offerId &&
-                r.memberId == memberId,
+                r.businessId == businessId &&
+                r.memberId == memberId &&
+                r.offerId == offerId,
           )
           .length;
       final limit = offer.maxRedemptionsPerMember;
@@ -688,14 +699,21 @@ class MockAppRepository
   @override
   Future<void> clearCart() async => _state.cart = <CartEntry>[];
 
-  /// Canonical idempotency namespace.
+  /// Canonical idempotency namespace: exactly
+  /// `(businessId, operation, idempotencyKey)`.
   ///
-  /// The namespace is exactly `(businessId, operation, idempotencyKey)`. It is
-  /// deliberately *not* scoped by actor: the caller's member/operator context is
-  /// part of the request payload and therefore belongs in the fingerprint. Two
-  /// different members presenting the same key to the same business for the same
-  /// operation are the same attempt with a different payload, which is a
-  /// conflict — not two independent operations.
+  /// It is deliberately *not* scoped by actor. The member context the prototype
+  /// actually models (caller-supplied member IDs and the token-derived member ID
+  /// on a redemption) is a fingerprint field, so two different members using the
+  /// same key, business and operation produce a fingerprint conflict — not two
+  /// independent operations.
+  ///
+  /// Individual operator identity is not modeled in Gate 1: `operatorBusinessId`
+  /// is a business selector, not a person, and `DemoRole` is a demo session
+  /// selector. No synthetic operator value is inserted into this namespace or its
+  /// fingerprint, so operator identity is NOT covered by the current fingerprint.
+  /// Production operator identity and authorization belong to Gate 2 (`auth.uid()`
+  /// and the business-operator authorization model).
   String _namespace({
     required RequestOperation operation,
     required String businessId,
@@ -1154,7 +1172,8 @@ class MockAppRepository
     CatalogCheckoutIntent intent,
   ) async {
     // 1. Structural validation first: a malformed request never creates a claim.
-    //    The member/operator context is part of the payload, not the namespace.
+    //    The member context actually modeled here is a payload/fingerprint field,
+    //    not a namespace component; no individual operator identity exists here.
     final payload = <String, Object?>{
       'memberId': intent.memberId,
       'lines': catalogIntentLines(intent),
