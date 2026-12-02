@@ -150,16 +150,15 @@ AdminReport computeAdminReport(AppState state) {
       .where((b) => b.status == 'PENDING')
       .length;
 
-  final currencies =
-      <String>{
-        ...state.orders.map((o) => o.currencyCode),
-        ...state.payments.map((p) => p.currencyCode),
-        ...state.commissionAssessments.map((a) => a.currencyCode),
-        ...state.commissionAssessmentLines.map((l) => l.currencyCode),
-        ...state.merchantInvoices.map((i) => i.currencyCode),
-        ...state.merchantCreditNotes.map((n) => n.currencyCode),
-        ...state.paymentAllocations.map((a) => a.currencyCode),
-      }.toList()..sort();
+  final currencies = <String>{
+    ...state.orders.map((o) => o.currencyCode),
+    ...state.payments.map((p) => p.currencyCode),
+    ...state.commissionAssessments.map((a) => a.currencyCode),
+    ...state.commissionAssessmentLines.map((l) => l.currencyCode),
+    ...state.merchantInvoices.map((i) => i.currencyCode),
+    ...state.merchantCreditNotes.map((n) => n.currencyCode),
+    ...state.paymentAllocations.map((a) => a.currencyCode),
+  }.toList()..sort();
   if (currencies.isEmpty) currencies.add(CurrencyConfig.vnd.code);
 
   return AdminReport(
@@ -169,7 +168,8 @@ AdminReport computeAdminReport(AppState state) {
     pendingApplications: pendingApplications,
     currencies: List.unmodifiable(currencies),
     byCurrency: Map.unmodifiable({
-      for (final code in currencies) code: computeAdminMetrics(state, currencyCode: code),
+      for (final code in currencies)
+        code: computeAdminMetrics(state, currencyCode: code),
     }),
   );
 }
@@ -194,7 +194,8 @@ AdminMetrics computeAdminMetrics(
       .toSet();
   final mode2Assessments = state.commissionAssessments
       .where(
-        (a) => mode2PaymentIds.contains(a.paymentId) && a.currencyCode == currency,
+        (a) =>
+            mode2PaymentIds.contains(a.paymentId) && a.currencyCode == currency,
       )
       .toList();
   final uninvoiced = mode2Assessments
@@ -250,11 +251,7 @@ AdminMetrics computeAdminMetrics(
     final grossForBusiness =
         toMinor(uninvoicedForBusiness) + toMinor(dueForBusiness);
     final credit = toMinor(
-      openCreditBalance(
-        state,
-        businessId: businessId,
-        currencyCode: currency,
-      ),
+      openCreditBalance(state, businessId: businessId, currencyCode: currency),
     );
     gross += grossForBusiness;
     openCredits += credit;
@@ -265,9 +262,7 @@ AdminMetrics computeAdminMetrics(
   }
 
   final paidInvoices = state.merchantInvoices
-      .where(
-        (i) => i.invoiceStatus == 'PAID' && i.currencyCode == currency,
-      )
+      .where((i) => i.invoiceStatus == 'PAID' && i.currencyCode == currency)
       .toList();
   final receivedFromInvoices = sumMinor(
     paidInvoices.map((i) => i.paidAmountMinor ?? i.amountDueMinor),
@@ -366,7 +361,8 @@ class PartnerMetrics {
 }
 
 PartnerMetrics computePartnerMetrics(AppState state, String businessId) {
-  final currency = findById(state.businesses, businessId)?.currencyCode ??
+  final currency =
+      findById(state.businesses, businessId)?.currencyCode ??
       CurrencyConfig.vnd.code;
   final orders = state.orders
       .where((o) => o.businessId == businessId && o.currencyCode == currency)

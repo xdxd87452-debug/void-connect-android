@@ -63,38 +63,49 @@ void main() {
       expect(payment.verificationLevel, isNot('PROVIDER_VERIFIED'));
     });
 
-    test('a merchant-attested sale is merchant confirmed and demo captured', () async {
-      final repo = MockAppRepository();
-      final result = await attested(repo, key: 'r01-mode2');
-      expect(result.payment!.captureSource, CaptureSource.DEMO_SIMULATED);
-      expect(result.payment!.verificationLevel, 'MERCHANT_CONFIRMED');
-    });
+    test(
+      'a merchant-attested sale is merchant confirmed and demo captured',
+      () async {
+        final repo = MockAppRepository();
+        final result = await attested(repo, key: 'r01-mode2');
+        expect(result.payment!.captureSource, CaptureSource.DEMO_SIMULATED);
+        expect(result.payment!.verificationLevel, 'MERCHANT_CONFIRMED');
+      },
+    );
 
-    test('historical seed rows keep their labels but declare seed provenance', () {
-      final state = MockAppRepository().snapshot;
-      final seedPayment = byId(state.payments, 'pay-241')!;
-      expect(seedPayment.captureSource, CaptureSource.LEGACY_SEED);
-      expect(
-        seedPayment.verificationLevel,
-        'PROVIDER_VERIFIED',
-        reason: 'historical snapshots are preserved, not re-labelled',
-      );
-    });
+    test(
+      'historical seed rows keep their labels but declare seed provenance',
+      () {
+        final state = MockAppRepository().snapshot;
+        final seedPayment = byId(state.payments, 'pay-241')!;
+        expect(seedPayment.captureSource, CaptureSource.LEGACY_SEED);
+        expect(
+          seedPayment.verificationLevel,
+          'PROVIDER_VERIFIED',
+          reason: 'historical snapshots are preserved, not re-labelled',
+        );
+      },
+    );
 
-    test('a declined attempt records demo provenance, not a provider event', () async {
-      final repo = MockAppRepository();
-      final draft = await repo.createDraftOrder(
-        const CatalogCheckoutIntent(
-          idempotencyKey: 'r01-draft',
-          businessId: 'biz-kanso',
-          memberId: 'mem-alex',
-          lines: [CatalogLineIntent(catalogItemId: 'item-kanso-latte', quantity: 1)],
-        ),
-      );
-      final failed = await repo.recordFailedAttempt(draft.id);
-      expect(failed.captureSource, CaptureSource.DEMO_SIMULATED);
-      expect(failed.verificationLevel, 'UNVERIFIED');
-    });
+    test(
+      'a declined attempt records demo provenance, not a provider event',
+      () async {
+        final repo = MockAppRepository();
+        final draft = await repo.createDraftOrder(
+          const CatalogCheckoutIntent(
+            idempotencyKey: 'r01-draft',
+            businessId: 'biz-kanso',
+            memberId: 'mem-alex',
+            lines: [
+              CatalogLineIntent(catalogItemId: 'item-kanso-latte', quantity: 1),
+            ],
+          ),
+        );
+        final failed = await repo.recordFailedAttempt(draft.id);
+        expect(failed.captureSource, CaptureSource.DEMO_SIMULATED);
+        expect(failed.verificationLevel, 'UNVERIFIED');
+      },
+    );
 
     test('the demo provider event upgrades live provenance only', () async {
       final repo = MockAppRepository();
@@ -110,22 +121,28 @@ void main() {
       );
     });
 
-    test('a provider event cannot be recorded against an uncaptured order', () async {
-      final repo = MockAppRepository();
-      final draft = await repo.createDraftOrder(
-        const CatalogCheckoutIntent(
-          idempotencyKey: 'r01-draft-2',
-          businessId: 'biz-kanso',
-          memberId: 'mem-alex',
-          lines: [CatalogLineIntent(catalogItemId: 'item-kanso-latte', quantity: 1)],
-        ),
-      );
-      await expectLater(
-        repo.recordProviderCapture(draft.id),
-        throwsA(isA<ArgumentError>()),
-        reason: 'a draft order has no payment row to attach a provider event to',
-      );
-    });
+    test(
+      'a provider event cannot be recorded against an uncaptured order',
+      () async {
+        final repo = MockAppRepository();
+        final draft = await repo.createDraftOrder(
+          const CatalogCheckoutIntent(
+            idempotencyKey: 'r01-draft-2',
+            businessId: 'biz-kanso',
+            memberId: 'mem-alex',
+            lines: [
+              CatalogLineIntent(catalogItemId: 'item-kanso-latte', quantity: 1),
+            ],
+          ),
+        );
+        await expectLater(
+          repo.recordProviderCapture(draft.id),
+          throwsA(isA<ArgumentError>()),
+          reason:
+              'a draft order has no payment row to attach a provider event to',
+        );
+      },
+    );
   });
 
   group('R-02 currency-specific reporting and formatting', () {
@@ -152,7 +169,10 @@ void main() {
       final report = computeAdminReport(state);
       expect(report.currencies, ['VND']);
       expect(report['VND'].currencyCode, 'VND');
-      expect(report['VND'].gmv, computeAdminMetrics(state, currencyCode: 'VND').gmv);
+      expect(
+        report['VND'].gmv,
+        computeAdminMetrics(state, currencyCode: 'VND').gmv,
+      );
       expect(() => report['USD'], throwsA(isA<ArgumentError>()));
     });
 
@@ -188,10 +208,7 @@ void main() {
         businesses: base.businesses,
         catalogItems: base.catalogItems,
         memberOffers: base.memberOffers,
-        orders: [
-          usdOrder,
-          ...base.orders.where((o) => o.id != target.id),
-        ],
+        orders: [usdOrder, ...base.orders.where((o) => o.id != target.id)],
         orderItems: base.orderItems,
         payments: base.payments,
         paymentAllocations: base.paymentAllocations,
@@ -231,13 +248,17 @@ void main() {
       await expectLater(
         attested(repo, key: 'r03-conflict', amount: '200000'),
         throwsA(
-          predicate<Object?>((e) => e.toString().contains('IDEMPOTENCY_CONFLICT')),
+          predicate<Object?>(
+            (e) => e.toString().contains('IDEMPOTENCY_CONFLICT'),
+          ),
         ),
       );
       await expectLater(
         attested(repo, key: 'r03-conflict', reference: 'different reference'),
         throwsA(
-          predicate<Object?>((e) => e.toString().contains('IDEMPOTENCY_CONFLICT')),
+          predicate<Object?>(
+            (e) => e.toString().contains('IDEMPOTENCY_CONFLICT'),
+          ),
         ),
       );
     });
@@ -264,50 +285,123 @@ void main() {
       expect(second.order!.id, first.order!.id);
     });
 
-    test('a rejected request can be retried identically once it is valid', () async {
+    test(
+      'a rejected request retains its claim and is re-evaluated on retry',
+      () async {
+        final repo = MockAppRepository();
+        final ordersBefore = repo.snapshot.orders.length;
+        // biz-harbor is PENDING, so the first attempt is a business-rule rejection.
+        await expectLater(
+          attested(repo, key: 'r03-retry', businessId: 'biz-harbor'),
+          throwsA(isA<StateError>()),
+        );
+        expect(repo.snapshot.orders.length, ordersBefore);
+
+        // The claim is retained without a completed result — deleting it would let
+        // a changed payload reuse the key unnoticed.
+        final claim = repo.snapshot.idempotencyKeys.values.firstWhere(
+          (r) => r.namespace.contains('r03-retry'),
+        );
+        expect(claim.status, IdempotencyStatus.CLAIMED);
+        expect(claim.completedAt, isNull);
+        expect(claim.orderId, isNull);
+        expect(claim.lastFailure, 'REJECTED');
+        expect(claim.attempts, 1);
+
+        await repo.reviewBusiness('biz-harbor', 'APPROVED');
+        // The identical retry re-evaluates the retained claim and completes it.
+        final retried = await attested(
+          repo,
+          key: 'r03-retry',
+          businessId: 'biz-harbor',
+        );
+        expect(retried.reused, isFalse);
+        expect(repo.snapshot.orders.length, ordersBefore + 1);
+        expect(claim.status, IdempotencyStatus.COMPLETED);
+        expect(claim.attempts, 2);
+        expect(claim.lastFailure, isNull);
+        expect(claim.orderId, retried.order!.id);
+      },
+    );
+
+    test('a changed payload after a rejection conflicts', () async {
       final repo = MockAppRepository();
-      final ordersBefore = repo.snapshot.orders.length;
-      // biz-harbor is PENDING, so the first attempt is rejected before a claim
-      // is taken.
       await expectLater(
-        attested(repo, key: 'r03-retry', businessId: 'biz-harbor'),
+        attested(repo, key: 'r03-changed', businessId: 'biz-harbor'),
         throwsA(isA<StateError>()),
       );
-      expect(repo.snapshot.orders.length, ordersBefore);
-      expect(
-        repo.snapshot.idempotencyKeys.values.any(
-          (r) => r.fingerprint.contains('r03-retry'),
-        ),
-        isFalse,
-        reason: 'a rejected request leaves no claim behind',
-      );
       await repo.reviewBusiness('biz-harbor', 'APPROVED');
-      final retried = await attested(
-        repo,
-        key: 'r03-retry',
-        businessId: 'biz-harbor',
+      await expectLater(
+        attested(
+          repo,
+          key: 'r03-changed',
+          businessId: 'biz-harbor',
+          amount: '250000',
+        ),
+        throwsA(
+          predicate<Object?>(
+            (e) => e.toString().contains('IDEMPOTENCY_CONFLICT'),
+          ),
+        ),
+        reason: 'a retained claim only re-evaluates an identical payload',
       );
-      expect(retried.reused, isFalse);
-      expect(repo.snapshot.orders.length, ordersBefore + 1);
     });
 
-    test('a completed result replays even after pricing policy changes', () async {
+    test('a structurally invalid request creates no claim', () async {
       final repo = MockAppRepository();
-      final original = await attested(repo, key: 'r03-policy');
-      final originalCommission = original.assessment!.commissionMinor;
-      await repo.setGlobalDefaultRate('2000');
-      final replay = await attested(repo, key: 'r03-policy');
-      expect(replay.reused, isTrue);
-      expect(replay.assessment!.id, original.assessment!.id);
-      expect(
-        replay.assessment!.commissionMinor,
-        originalCommission,
-        reason: 'a replay must never re-price against current policy',
+      final recordsBefore = repo.snapshot.idempotencyKeys.length;
+      await expectLater(
+        attested(repo, key: '   '),
+        throwsA(isA<ArgumentError>()),
       );
-      // A new key under the new policy does price differently.
-      final fresh = await attested(repo, key: 'r03-policy-fresh');
-      expect(fresh.assessment!.commissionMinor, isNot(originalCommission));
+      await expectLater(
+        checkout(
+          repo,
+          key: 'r03-dup-structural',
+          lines: const [
+            CatalogLineIntent(catalogItemId: 'item-kanso-latte', quantity: 1),
+            CatalogLineIntent(catalogItemId: 'item-kanso-latte', quantity: 1),
+          ],
+        ),
+        throwsA(isA<ArgumentError>()),
+      );
+      await expectLater(
+        repo.redeemBenefit(
+          tokenId: 'vq_c41d0b7a62e95830f7de',
+          businessId: 'biz-kanso',
+          offerId: 'offer-kanso-plus',
+          redemptionReference: '  ',
+          idempotencyKey: 'blank-reference',
+        ),
+        throwsA(isA<ArgumentError>()),
+      );
+      expect(
+        repo.snapshot.idempotencyKeys.length,
+        recordsBefore,
+        reason: 'malformed requests never reserve a key',
+      );
     });
+
+    test(
+      'a completed result replays even after pricing policy changes',
+      () async {
+        final repo = MockAppRepository();
+        final original = await attested(repo, key: 'r03-policy');
+        final originalCommission = original.assessment!.commissionMinor;
+        await repo.setGlobalDefaultRate('2000');
+        final replay = await attested(repo, key: 'r03-policy');
+        expect(replay.reused, isTrue);
+        expect(replay.assessment!.id, original.assessment!.id);
+        expect(
+          replay.assessment!.commissionMinor,
+          originalCommission,
+          reason: 'a replay must never re-price against current policy',
+        );
+        // A new key under the new policy does price differently.
+        final fresh = await attested(repo, key: 'r03-policy-fresh');
+        expect(fresh.assessment!.commissionMinor, isNot(originalCommission));
+      },
+    );
 
     test('different operations sharing a key stay independent', () async {
       final repo = MockAppRepository();
@@ -317,24 +411,28 @@ void main() {
       expect(cart.order!.id, isNot(sale.order!.id));
     });
 
-    test('the claim is completed with its identifiers and never left dangling', () async {
-      final repo = MockAppRepository();
-      final result = await checkout(repo, key: 'r03-complete');
-      final records = repo.snapshot.idempotencyKeys.values
-          .where((r) => r.orderId == result.order!.id)
-          .toList();
-      expect(records, hasLength(1));
-      expect(records.single.status, IdempotencyStatus.COMPLETED);
-      expect(records.single.operation, RequestOperation.catalogCheckout.name);
-      expect(records.single.paymentId, result.payment!.id);
-      expect(records.single.assessmentId, result.assessment!.id);
-      expect(records.single.completedAt, isNotNull);
-      expect(
-        repo.snapshot.idempotencyKeys.values
-            .where((r) => r.status == IdempotencyStatus.CLAIMED),
-        isEmpty,
-      );
-    });
+    test(
+      'the claim is completed with its identifiers and never left dangling',
+      () async {
+        final repo = MockAppRepository();
+        final result = await checkout(repo, key: 'r03-complete');
+        final records = repo.snapshot.idempotencyKeys.values
+            .where((r) => r.orderId == result.order!.id)
+            .toList();
+        expect(records, hasLength(1));
+        expect(records.single.status, IdempotencyStatus.COMPLETED);
+        expect(records.single.operation, RequestOperation.catalogCheckout.name);
+        expect(records.single.paymentId, result.payment!.id);
+        expect(records.single.assessmentId, result.assessment!.id);
+        expect(records.single.completedAt, isNotNull);
+        expect(
+          repo.snapshot.idempotencyKeys.values.where(
+            (r) => r.status == IdempotencyStatus.CLAIMED,
+          ),
+          isEmpty,
+        );
+      },
+    );
 
     test('duplicate catalog items are rejected', () async {
       final repo = MockAppRepository();
@@ -376,7 +474,10 @@ void main() {
           repo,
           key: 'r03-no-mutation',
           lines: const [
-            CatalogLineIntent(catalogItemId: 'item-northstar-studio', quantity: 1),
+            CatalogLineIntent(
+              catalogItemId: 'item-northstar-studio',
+              quantity: 1,
+            ),
           ],
         ),
         throwsA(isA<StateError>()),
@@ -385,14 +486,86 @@ void main() {
       expect(repo.snapshot.orders.length, orders);
       expect(repo.snapshot.payments.length, payments);
       expect(repo.snapshot.commissionAssessments.length, assessments);
-      expect(repo.snapshot.idempotencyKeys.length, records);
+      // The business rejection is retained as a claim with no result, not
+      // silently erased. Financial state remains untouched.
+      expect(repo.snapshot.idempotencyKeys.length, records + 1);
+      final claim = repo.snapshot.idempotencyKeys.values.firstWhere(
+        (r) => r.namespace.contains('r03-no-mutation'),
+      );
+      expect(claim.status, IdempotencyStatus.CLAIMED);
+      expect(claim.orderId, isNull);
+      expect(claim.paymentId, isNull);
+      expect(claim.completedAt, isNull);
+      expect(claim.lastFailure, 'REJECTED');
+    });
+
+    test('a capture that fails mid-materialisation rolls back every row', () async {
+      final repo = MockAppRepository();
+      // A 100% member discount makes the payable zero, so the Mode 1 clearing
+      // journal is unbalanced. The failure lands *after* the order, order items,
+      // payment, attempt and both allocations have been appended — exactly the
+      // window the transaction exists to cover.
+      await repo.updateOffer('offer-kanso-plus', {
+        'discountType': 'PERCENT',
+        'discountBps': '10000',
+      });
+      final before = repo.snapshot;
+      final orders = before.orders.length;
+      final orderItems = before.orderItems.length;
+      final payments = before.payments.length;
+      final attempts = before.paymentAttempts.length;
+      final allocations = before.paymentAllocations.length;
+      final journals = before.ledgerJournals.length;
+      final assessments = before.commissionAssessments.length;
+      final lines = before.commissionAssessmentLines.length;
+
+      await expectLater(
+        repo.submitCatalogCheckout(
+          const CatalogCheckoutIntent(
+            idempotencyKey: 'r03-atomic',
+            businessId: 'biz-kanso',
+            memberId: 'mem-maya',
+            offerId: 'offer-kanso-plus',
+            lines: [
+              CatalogLineIntent(catalogItemId: 'item-kanso-latte', quantity: 1),
+            ],
+          ),
+        ),
+        throwsA(isA<ArgumentError>()),
+      );
+
+      final after = repo.snapshot;
+      expect(after.orders.length, orders, reason: 'no orphan order');
+      expect(after.orderItems.length, orderItems);
+      expect(after.payments.length, payments, reason: 'no orphan payment');
+      expect(after.paymentAttempts.length, attempts);
+      expect(
+        after.paymentAllocations.length,
+        allocations,
+        reason: 'no orphan allocation',
+      );
+      expect(after.ledgerJournals.length, journals);
+      expect(after.commissionAssessments.length, assessments);
+      expect(after.commissionAssessmentLines.length, lines);
+
+      // The claim survives so the attempt is observable, but it holds no result.
+      final claim = repo.snapshot.idempotencyKeys.values.firstWhere(
+        (r) => r.namespace.contains('r03-atomic'),
+      );
+      expect(claim.status, IdempotencyStatus.CLAIMED);
+      expect(claim.orderId, isNull);
+      expect(claim.paymentId, isNull);
+      expect(claim.lastFailure, 'INVALID');
     });
   });
 
-  group('R-04 offer-scoped limits and reference uniqueness', () {
-    setUp(() async {
-      // role must be partner for QR verification
-    });
+  group('R-04 offer limits, tier eligibility and reference scope', () {
+    // Seed entitlements: Maya is tier-plus and active; Alex and Jordan are
+    // tier-core. Kanso and Northstar Plus offers target tier-plus, the Northstar
+    // Core offer targets tier-core.
+    const mayaToken = 'vq_c41d0b7a62e95830f7de';
+    const alexToken = 'vq_7f3a91c2d84e6b05e91a';
+    const jordanToken = 'vq_2b8e54a9c1f0736de5aa';
 
     Future<void> partnerMode(MockAppRepository repo) =>
         repo.setActiveRole(DemoRole.partner);
@@ -402,7 +575,7 @@ void main() {
       required String offerId,
       required String reference,
       required String key,
-      String tokenId = 'vq_7f3a91c2d84e6b05e91a',
+      String tokenId = mayaToken,
       String businessId = 'biz-kanso',
     }) => repo.redeemBenefit(
       tokenId: tokenId,
@@ -412,174 +585,266 @@ void main() {
       idempotencyKey: key,
     );
 
+    int succeededRows(MockAppRepository repo) => repo
+        .snapshot
+        .benefitRedemptions
+        .where((r) => r.outcome == RedemptionOutcome.SUCCEEDED)
+        .length;
+
+    Matcher rejectsWith(String code) =>
+        throwsA(predicate<Object?>((e) => e.toString().contains(code)));
+
     test('an offer limit caps successful redemptions per member', () async {
       final repo = MockAppRepository();
       await partnerMode(repo);
-      await repo.updateOffer('offer-kanso-plus', {'maxRedemptionsPerMember': 2});
-      await redeem(repo, offerId: 'offer-kanso-plus', reference: 'L-1', key: 'LK-1');
-      await redeem(repo, offerId: 'offer-kanso-plus', reference: 'L-2', key: 'LK-2');
-      await expectLater(
-        redeem(repo, offerId: 'offer-kanso-plus', reference: 'L-3', key: 'LK-3'),
-        throwsA(
-          predicate<Object?>(
-            (e) => e.toString().contains('OFFER_REDEMPTION_LIMIT_REACHED'),
-          ),
-        ),
+      await repo.updateOffer('offer-kanso-plus', {
+        'maxRedemptionsPerMember': 2,
+      });
+      await redeem(
+        repo,
+        offerId: 'offer-kanso-plus',
+        reference: 'L-1',
+        key: 'LK-1',
       );
-      final succeeded = repo.snapshot.benefitRedemptions
-          .where((r) => r.outcome == RedemptionOutcome.SUCCEEDED)
-          .toList();
-      expect(succeeded, hasLength(2));
+      await redeem(
+        repo,
+        offerId: 'offer-kanso-plus',
+        reference: 'L-2',
+        key: 'LK-2',
+      );
+      await expectLater(
+        redeem(
+          repo,
+          offerId: 'offer-kanso-plus',
+          reference: 'L-3',
+          key: 'LK-3',
+        ),
+        rejectsWith('OFFER_REDEMPTION_LIMIT_REACHED'),
+      );
+      expect(succeededRows(repo), 2);
+      expect(repo.snapshot.benefitRedemptions, hasLength(2));
     });
 
-    test('a rejected attempt does not consume an allowance', () async {
-      final repo = MockAppRepository();
-      await partnerMode(repo);
-      await repo.updateOffer('offer-kanso-plus', {'maxRedemptionsPerMember': 2});
-      await redeem(repo, offerId: 'offer-kanso-plus', reference: 'D-1', key: 'DK-1');
-      // Rejected: a different key reusing a successful reference.
-      await expectLater(
-        redeem(repo, offerId: 'offer-kanso-plus', reference: 'D-1', key: 'DK-2'),
-        throwsA(
-          predicate<Object?>(
-            (e) => e.toString().contains('REFERENCE_ALREADY_REDEEMED'),
+    test(
+      'a rejected attempt leaves no row and consumes no allowance',
+      () async {
+        final repo = MockAppRepository();
+        await partnerMode(repo);
+        await repo.updateOffer('offer-kanso-plus', {
+          'maxRedemptionsPerMember': 2,
+        });
+        await redeem(
+          repo,
+          offerId: 'offer-kanso-plus',
+          reference: 'D-1',
+          key: 'DK-1',
+        );
+        // Rejected: a different key reusing a successful reference.
+        await expectLater(
+          redeem(
+            repo,
+            offerId: 'offer-kanso-plus',
+            reference: 'D-1',
+            key: 'DK-2',
           ),
-        ),
-      );
-      // The second allowance is still available.
-      await redeem(repo, offerId: 'offer-kanso-plus', reference: 'D-2', key: 'DK-3');
-      final succeeded = repo.snapshot.benefitRedemptions
-          .where((r) => r.outcome == RedemptionOutcome.SUCCEEDED)
-          .length;
-      expect(succeeded, 2);
-      expect(
-        repo.snapshot.benefitRedemptions
-            .where((r) => r.outcome == RedemptionOutcome.REJECTED),
-        isNotEmpty,
-        reason: 'rejected attempts are retained for inspection',
-      );
-    });
+          rejectsWith('REFERENCE_ALREADY_REDEEMED'),
+        );
+        expect(succeededRows(repo), 1);
+        expect(
+          repo.snapshot.benefitRedemptions,
+          hasLength(1),
+          reason: 'a rejected redemption writes no row at all',
+        );
+        // The second allowance is still available.
+        await redeem(
+          repo,
+          offerId: 'offer-kanso-plus',
+          reference: 'D-2',
+          key: 'DK-3',
+        );
+        expect(succeededRows(repo), 2);
+      },
+    );
 
     test('the limit is per member, not global for the offer', () async {
       final repo = MockAppRepository();
       await partnerMode(repo);
-      await repo.updateOffer('offer-kanso-plus', {'maxRedemptionsPerMember': 1});
-      await redeem(repo, offerId: 'offer-kanso-plus', reference: 'M-1', key: 'MK-1');
-      // Maya is a different member, so her own allowance is untouched.
+      // Restore Jordan to an active, in-date Core membership so two eligible
+      // members exist for the same Core offer.
+      await repo.setMembershipStatus('membership-jordan', 'ACTIVE');
+      repo.snapshot.memberships
+              .firstWhere((m) => m.memberId == 'mem-jordan')
+              .validUntil =
+          '2030-12-31';
+      await repo.updateOffer('offer-north-core', {
+        'maxRedemptionsPerMember': 1,
+      });
+
       await redeem(
         repo,
-        offerId: 'offer-kanso-plus',
-        reference: 'M-2',
-        key: 'MK-2',
-        tokenId: 'vq_c41d0b7a62e95830f7de',
+        offerId: 'offer-north-core',
+        reference: 'PM-1',
+        key: 'PMK-1',
+        tokenId: alexToken,
+        businessId: 'biz-northstar',
       );
-      final succeeded = repo.snapshot.benefitRedemptions
-          .where((r) => r.outcome == RedemptionOutcome.SUCCEEDED)
-          .length;
-      expect(succeeded, 2);
+      // Jordan has his own allowance for the same offer.
+      await redeem(
+        repo,
+        offerId: 'offer-north-core',
+        reference: 'PM-2',
+        key: 'PMK-2',
+        tokenId: jordanToken,
+        businessId: 'biz-northstar',
+      );
+      expect(succeededRows(repo), 2);
+      // Alex cannot exceed his own single allowance.
+      await expectLater(
+        redeem(
+          repo,
+          offerId: 'offer-north-core',
+          reference: 'PM-3',
+          key: 'PMK-3',
+          tokenId: alexToken,
+          businessId: 'biz-northstar',
+        ),
+        rejectsWith('OFFER_REDEMPTION_LIMIT_REACHED'),
+      );
     });
 
     test('the limit is per offer, not per member', () async {
       final repo = MockAppRepository();
       await partnerMode(repo);
-      await repo.updateOffer('offer-north-core', {'maxRedemptionsPerMember': 1});
-      await repo.updateOffer('offer-north-plus', {'maxRedemptionsPerMember': 1});
+      await repo.updateOffer('offer-kanso-plus', {
+        'maxRedemptionsPerMember': 1,
+      });
+      await repo.updateOffer('offer-north-plus', {
+        'maxRedemptionsPerMember': 1,
+      });
       await redeem(
         repo,
-        offerId: 'offer-north-core',
-        reference: 'O-1',
-        key: 'OK-1',
-        businessId: 'biz-northstar',
+        offerId: 'offer-kanso-plus',
+        reference: 'PO-1',
+        key: 'POK-1',
       );
-      // A different offer keeps its own allowance.
+      // A different offer keeps its own allowance for the same member.
       await redeem(
         repo,
         offerId: 'offer-north-plus',
-        reference: 'O-2',
-        key: 'OK-2',
+        reference: 'PO-2',
+        key: 'POK-2',
         businessId: 'biz-northstar',
       );
+      expect(succeededRows(repo), 2);
       await expectLater(
         redeem(
           repo,
-          offerId: 'offer-north-core',
-          reference: 'O-3',
-          key: 'OK-3',
-          businessId: 'biz-northstar',
+          offerId: 'offer-kanso-plus',
+          reference: 'PO-3',
+          key: 'POK-3',
         ),
-        throwsA(
-          predicate<Object?>(
-            (e) => e.toString().contains('OFFER_REDEMPTION_LIMIT_REACHED'),
-          ),
-        ),
+        rejectsWith('OFFER_REDEMPTION_LIMIT_REACHED'),
       );
     });
 
-    test('a successful reference is unique across offers and businesses', () async {
-      final repo = MockAppRepository();
-      await partnerMode(repo);
-      await redeem(repo, offerId: 'offer-kanso-plus', reference: 'GLOBAL-1', key: 'GK-1');
-      await expectLater(
-        redeem(
+    test(
+      'a reference is unique within business, member and offer only',
+      () async {
+        final repo = MockAppRepository();
+        await partnerMode(repo);
+        await redeem(
           repo,
-          offerId: 'offer-north-core',
-          reference: 'GLOBAL-1',
-          key: 'GK-2',
+          offerId: 'offer-kanso-plus',
+          reference: 'SCOPE-1',
+          key: 'SK-1',
+        );
+        // Same reference, different business and offer: a different redemption.
+        await redeem(
+          repo,
+          offerId: 'offer-north-plus',
+          reference: 'SCOPE-1',
+          key: 'SK-2',
           businessId: 'biz-northstar',
-        ),
-        throwsA(
-          predicate<Object?>(
-            (e) => e.toString().contains('REFERENCE_ALREADY_REDEEMED'),
+        );
+        expect(succeededRows(repo), 2);
+        // Same reference, same business/member/offer, different key: rejected.
+        await expectLater(
+          redeem(
+            repo,
+            offerId: 'offer-kanso-plus',
+            reference: 'SCOPE-1',
+            key: 'SK-3',
           ),
-        ),
-      );
-    });
+          rejectsWith('REFERENCE_ALREADY_REDEEMED'),
+        );
+        expect(succeededRows(repo), 2);
+      },
+    );
 
-    test('an identical retry with the same key replays without a second row', () async {
-      final repo = MockAppRepository();
-      await partnerMode(repo);
-      await redeem(repo, offerId: 'offer-kanso-plus', reference: 'RP-1', key: 'RK-1');
-      final again = await redeem(
-        repo,
-        offerId: 'offer-kanso-plus',
-        reference: 'RP-1',
-        key: 'RK-1',
-      );
-      expect(again, 'RP-1');
-      final succeeded = repo.snapshot.benefitRedemptions
-          .where((r) => r.outcome == RedemptionOutcome.SUCCEEDED)
-          .length;
-      expect(succeeded, 1);
-    });
+    test(
+      'an identical retry with the same key replays without a second row',
+      () async {
+        final repo = MockAppRepository();
+        await partnerMode(repo);
+        await redeem(
+          repo,
+          offerId: 'offer-kanso-plus',
+          reference: 'RP-1',
+          key: 'RK-1',
+        );
+        final again = await redeem(
+          repo,
+          offerId: 'offer-kanso-plus',
+          reference: 'RP-1',
+          key: 'RK-1',
+        );
+        expect(again, 'RP-1');
+        expect(succeededRows(repo), 1);
+      },
+    );
 
-    test('an offer from another business is rejected without consuming anything', () async {
-      final repo = MockAppRepository();
-      await partnerMode(repo);
-      await expectLater(
-        redeem(repo, offerId: 'offer-north-core', reference: 'B-1', key: 'BK-1'),
-        throwsA(isA<StateError>()),
-      );
-      expect(
-        repo.snapshot.benefitRedemptions
-            .where((r) => r.outcome == RedemptionOutcome.SUCCEEDED),
-        isEmpty,
-      );
-      // The reference is still usable for a legitimate redemption.
-      await redeem(repo, offerId: 'offer-kanso-plus', reference: 'B-1', key: 'BK-2');
-    });
+    test(
+      'an offer from another business is rejected without consuming anything',
+      () async {
+        final repo = MockAppRepository();
+        await partnerMode(repo);
+        await expectLater(
+          redeem(
+            repo,
+            offerId: 'offer-north-plus',
+            reference: 'B-1',
+            key: 'BK-1',
+          ),
+          throwsA(isA<StateError>()),
+        );
+        expect(repo.snapshot.benefitRedemptions, isEmpty);
+        // The reference is still usable for a legitimate redemption.
+        await redeem(
+          repo,
+          offerId: 'offer-kanso-plus',
+          reference: 'B-1',
+          key: 'BK-2',
+        );
+        expect(succeededRows(repo), 1);
+      },
+    );
 
     test('a limit of zero blocks every redemption for that offer', () async {
       final repo = MockAppRepository();
       await partnerMode(repo);
-      await repo.updateOffer('offer-kanso-plus', {'maxRedemptionsPerMember': 0});
+      await repo.updateOffer('offer-kanso-plus', {
+        'maxRedemptionsPerMember': 0,
+      });
       await expectLater(
-        redeem(repo, offerId: 'offer-kanso-plus', reference: 'Z-1', key: 'ZK-1'),
-        throwsA(
-          predicate<Object?>(
-            (e) => e.toString().contains('OFFER_REDEMPTION_LIMIT_REACHED'),
-          ),
+        redeem(
+          repo,
+          offerId: 'offer-kanso-plus',
+          reference: 'Z-1',
+          key: 'ZK-1',
         ),
+        rejectsWith('OFFER_REDEMPTION_LIMIT_REACHED'),
       );
+      expect(repo.snapshot.benefitRedemptions, isEmpty);
     });
 
     test('an invalid limit is rejected at configuration time', () async {
@@ -589,24 +854,68 @@ void main() {
         throwsA(isA<ArgumentError>()),
       );
       await expectLater(
-        repo.updateOffer('offer-kanso-plus', {'maxRedemptionsPerMember': 'many'}),
+        repo.updateOffer('offer-kanso-plus', {
+          'maxRedemptionsPerMember': 'many',
+        }),
         throwsA(isA<ArgumentError>()),
       );
+    });
+
+    test('a member cannot redeem an offer aimed at another tier', () async {
+      final repo = MockAppRepository();
+      await partnerMode(repo);
+      // Alex is tier-core; the Kanso offer targets tier-plus.
+      await expectLater(
+        redeem(
+          repo,
+          offerId: 'offer-kanso-plus',
+          reference: 'TIER-1',
+          key: 'TK-1',
+          tokenId: alexToken,
+        ),
+        rejectsWith('OFFER_TIER_NOT_ELIGIBLE'),
+      );
+      expect(repo.snapshot.benefitRedemptions, isEmpty);
+
+      // A tier rejection is a business rule: the claim is retained, not deleted,
+      // and it holds no completed result.
+      final claim = repo.snapshot.idempotencyKeys.values.firstWhere(
+        (r) => r.fingerprint.contains('TIER-1'),
+      );
+      expect(claim.status, IdempotencyStatus.CLAIMED);
+      expect(claim.lastFailure, 'REJECTED');
+      expect(claim.completedAt, isNull);
+    });
+
+    test('an eligible tier member can redeem the same offer', () async {
+      final repo = MockAppRepository();
+      await partnerMode(repo);
+      // Maya is tier-plus, matching the offer.
+      await redeem(
+        repo,
+        offerId: 'offer-kanso-plus',
+        reference: 'TIER-2',
+        key: 'TK-2',
+      );
+      expect(succeededRows(repo), 1);
     });
   });
 
   group('R-05 typed logging and closed allowlists', () {
     test('unknown currency codes are rejected by the logger', () {
-      expect(
-        () => LogFields().currency('ZZZ'),
-        throwsA(isA<ArgumentError>()),
-      );
+      expect(() => LogFields().currency('ZZZ'), throwsA(isA<ArgumentError>()));
       expect(() => LogFields().currency(null), throwsA(isA<ArgumentError>()));
-      expect(LogFields().currency(CurrencyCode.vnd).build()[LogField.currencyCode], 'VND');
+      expect(
+        LogFields().currency(CurrencyCode.vnd).build()[LogField.currencyCode],
+        'VND',
+      );
     });
 
     test('values outside a closed allowlist are rejected', () {
-      expect(() => LogFields().status('MADE_UP'), throwsA(isA<ArgumentError>()));
+      expect(
+        () => LogFields().status('MADE_UP'),
+        throwsA(isA<ArgumentError>()),
+      );
       expect(() => LogFields().mode('MODE_3'), throwsA(isA<ArgumentError>()));
       expect(
         () => LogFields().operation('FREE TEXT'),
@@ -656,7 +965,10 @@ void main() {
       await checkout(repo, key: 'r05-log');
       final record = RedactedLogger.entries.last;
       expect(record.event, DemoLogEvent.transactionCaptured);
-      expect(record.fields.keys, everyElement(isIn(LogField.values.map((f) => f.name))));
+      expect(
+        record.fields.keys,
+        everyElement(isIn(LogField.values.map((f) => f.name))),
+      );
       expect(record.fields['currencyCode'], 'VND');
       expect(record.fields['businessId'], 'biz-kanso');
       expect(record.fields, isNot(contains('memberId')));

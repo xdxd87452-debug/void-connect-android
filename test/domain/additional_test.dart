@@ -390,27 +390,28 @@ void main() {
       ),
       throwsA(isA<StateError>()),
     );
-    final alex = await repo.verifyQrToken(
-      tokenId: 'vq_7f3a91c2d84e6b05e91a',
+    // Maya holds the Plus tier the Kanso offer targets, so she is eligible.
+    final maya = await repo.verifyQrToken(
+      tokenId: 'vq_c41d0b7a62e95830f7de',
       operatorBusinessId: 'biz-kanso',
     );
-    expect(alex.identityVerified, isTrue);
+    expect(maya.identityVerified, isTrue);
     await repo.redeemBenefit(
-      tokenId: 'vq_7f3a91c2d84e6b05e91a',
+      tokenId: 'vq_c41d0b7a62e95830f7de',
       businessId: 'biz-kanso',
       offerId: 'offer-kanso-plus',
-      redemptionReference: 'redeem-alex',
-      idempotencyKey: 'redeem-alex-key',
+      redemptionReference: 'redeem-maya',
+      idempotencyKey: 'redeem-maya-key',
     );
     // A *different* idempotency key cannot reuse an already-successful
     // reference: reference uniqueness is independent of the key.
     await expectLater(
       repo.redeemBenefit(
-        tokenId: 'vq_7f3a91c2d84e6b05e91a',
+        tokenId: 'vq_c41d0b7a62e95830f7de',
         businessId: 'biz-kanso',
         offerId: 'offer-kanso-plus',
-        redemptionReference: 'redeem-alex',
-        idempotencyKey: 'redeem-alex-key-retry',
+        redemptionReference: 'redeem-maya',
+        idempotencyKey: 'redeem-maya-key-retry',
       ),
       throwsA(isA<StateError>()),
     );

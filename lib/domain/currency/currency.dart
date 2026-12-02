@@ -143,7 +143,8 @@ String formatMoney(Object value, CurrencyConfig currency) {
   return '${negative ? '-' : ''}${currency.symbol}$spacer$buffer$fraction';
 }
 
-String formatRate(Object rateBps) {  final bps = toMinor(rateBps, 'rateBps');
+String formatRate(Object rateBps) {
+  final bps = toMinor(rateBps, 'rateBps');
   if (bps % BigInt.from(100) == BigInt.zero) {
     return '${bps ~/ BigInt.from(100)}%';
   }

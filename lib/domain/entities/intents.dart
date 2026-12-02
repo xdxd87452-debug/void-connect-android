@@ -69,10 +69,9 @@ class MerchantAttestedSaleIntent {
 /// field.
 String canonicalFingerprint(Object? value) {
   if (value is Map) {
-    final entries = value.entries
-        .map((e) => MapEntry(e.key.toString(), e.value))
-        .toList()
-      ..sort((a, b) => a.key.compareTo(b.key));
+    final entries =
+        value.entries.map((e) => MapEntry(e.key.toString(), e.value)).toList()
+          ..sort((a, b) => a.key.compareTo(b.key));
     final buffer = StringBuffer('{');
     for (var i = 0; i < entries.length; i++) {
       if (i > 0) buffer.write(',');
@@ -123,9 +122,8 @@ List<Map<String, Object?>> catalogIntentLines(CatalogCheckoutIntent intent) {
     });
   }
   lines.sort(
-    (a, b) => (a['catalogItemId'] as String).compareTo(
-      b['catalogItemId'] as String,
-    ),
+    (a, b) =>
+        (a['catalogItemId'] as String).compareTo(b['catalogItemId'] as String),
   );
   return lines;
 }

@@ -195,9 +195,9 @@ class MemberOffer {
   int? maxRedemptionsPerMember;
 }
 
-/// Durable record of one benefit redemption attempt. Rejected attempts are
-/// retained for inspection but never consume an allowance or reserve the
-/// reference.
+/// Durable record of one successful benefit redemption. Rejected attempts are
+/// retained on the idempotency claim instead: they never create a row, consume
+/// an allowance or reserve a reference.
 class BenefitRedemption {
   BenefitRedemption({
     required this.id,
@@ -356,6 +356,7 @@ class Payment {
   final String amountMinor;
   final String providerFeeMinor;
   final String providerFeeBearer;
+
   /// Verification label. Mutable only through the guarded demo provider-event
   /// path, which never touches historical rows.
   String verificationLevel;
@@ -420,7 +421,8 @@ class PaymentAttempt {
 
 /// One idempotency claim, keyed by canonical namespace rather than by the raw
 /// caller key. Claim state and completed result are deliberately separate:
-/// a `CLAIMED` record carries no result and must never be replayed.
+/// a `CLAIMED` record carries no result and must never be replayed, but it is
+/// retained so an identical retry can re-evaluate the same attempt.
 class IdempotencyRecord {
   IdempotencyRecord({
     required this.namespace,
@@ -433,6 +435,8 @@ class IdempotencyRecord {
     this.assessmentId,
     this.resultRef,
     this.completedAt,
+    this.attempts = 1,
+    this.lastFailure,
   });
   final String namespace;
   final String operation;
@@ -446,6 +450,15 @@ class IdempotencyRecord {
   /// Result identifier for operations that produce no transaction — currently
   /// the [BenefitRedemption] id. Null for checkout operations.
   String? resultRef;
+
+  /// How many times this namespace+fingerprint attempt has been evaluated. A
+  /// retry of a rejected or failed attempt increments this instead of creating a
+  /// second claim.
+  int attempts;
+
+  /// Typed marker for why the last attempt produced no completed result.
+  /// `null` while the attempt is running or after it completes.
+  String? lastFailure;
   String? completedAt;
 }
 

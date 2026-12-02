@@ -124,6 +124,7 @@ class MockAppRepository
     String debitAmount,
     List<JournalCredit> credits, {
     List<JournalCredit>? extraDebits,
+    _MutationTxn? txn,
   }) {
     final built = buildBalancedJournal(
       BalancedJournal(
@@ -152,7 +153,11 @@ class MockAppRepository
           )
           .toList(),
     );
-    _state.ledgerJournals.add(journal);
+    if (txn == null) {
+      _state.ledgerJournals.add(journal);
+    } else {
+      txn.add(_state.ledgerJournals, journal);
+    }
     return journal;
   }
 
@@ -346,23 +351,48 @@ class MockAppRepository
     );
   }
 
+  /// Tier carried by the member's *active, in-date* membership — the same
+  /// entitlement the QR verification just approved. Deliberately not
+  /// `Member.tierId`: the membership is the authoritative entitlement record, and
+  /// the denormalised member field could drift from it.
+  String? _entitledTierId(String memberId) {
+    for (final membership in _state.memberships) {
+      if (membership.memberId == memberId &&
+          membership.status == MembershipStatus.ACTIVE.name) {
+        return membership.tierId;
+      }
+    }
+    return null;
+  }
+
+  /// Member identity carried by a token, used only to fingerprint a redemption
+  /// attempt. It is deliberately not an entitlement decision: token validity,
+  /// membership status and offer eligibility are checked after the claim exists.
+  String _tokenMemberIdForFingerprint(String tokenId) {
+    final token = _state.qrTokens.cast<QrToken?>().firstWhere(
+      (t) => t?.tokenId == tokenId,
+      orElse: () => null,
+    );
+    if (token == null) return '';
+    return _byId(_state.membershipCards, token.cardId)?.memberId ?? '';
+  }
+
   /// Benefit redemption re-verifies the QR token and entitlement at the moment
   /// of redemption; a prior successful scan is never sufficient.
   ///
-  /// Three independent rules apply:
+  /// Four independent rules apply:
   ///  * the offer must belong to the operating business;
-  ///  * a redemption reference may back at most one successful redemption in the
-  ///    whole dataset, regardless of which idempotency key presents it;
+  ///  * the offer's tier must match the member's entitled tier;
+  ///  * a redemption reference may back at most one successful redemption within
+  ///    `(businessId, memberId, offerId)` — the same reference at another
+  ///    business, for another member or against another offer is a different
+  ///    redemption, and a different idempotency key cannot widen that scope;
   ///  * an offer's `maxRedemptionsPerMember` caps successful redemptions per
   ///    member for that offer only.
   ///
-  /// Only `SUCCEEDED` rows consume an allowance or reserve a reference, so a
-  /// rejected attempt never burns either.
-  ///
-  /// Known Gate 1 limitation: the offer's `tierId` is not re-checked here, so a
-  /// member can redeem an offer aimed at another tier. Member-level eligibility
-  /// still applies, and tier is enforced on the pricing path. Binding the offer
-  /// to an authoritative redemption context is a Gate 2 obligation.
+  /// Only successful rows are written, so a rejected attempt leaves no financial
+  /// or entitlement state; the rejection survives on the retained idempotency
+  /// claim instead.
   @override
   Future<String?> redeemBenefit({
     required String tokenId,
@@ -371,43 +401,28 @@ class MockAppRepository
     required String redemptionReference,
     required String idempotencyKey,
   }) async {
-    final verification = await verifyQrToken(
-      tokenId: tokenId,
-      operatorBusinessId: businessId,
-    );
-    if (!verification.identityVerified) {
-      throw StateError(
-        'QR verification failed: ${verification.reasons.join(', ')}',
-      );
+    // Structural validation: a malformed request never creates a claim.
+    final reference = redemptionReference.trim();
+    if (reference.isEmpty) {
+      throw ArgumentError('A redemption reference is required');
     }
-    final entitlement = verificationSnapshot(
-      _state,
-      verification.memberId,
-      now: DateTime.utc(
-        DateTime.now().year,
-        DateTime.now().month,
-        DateTime.now().day,
-      ),
-    );
-    if (!entitlement.offersEligible) {
-      throw StateError(
-        'Perk eligibility denied: ${entitlement.reasons.join(', ')}',
-      );
-    }
-    final memberId = verification.memberId;
-    final offer = _byId(_state.memberOffers, offerId);
-    if (offer == null || offer.businessId != businessId) {
-      throw StateError('Offer is not authorized for this context');
+    if (idempotencyKey.trim().isEmpty) {
+      throw ArgumentError('An idempotency key is required');
     }
 
+    // Resolve the token's member identity for the fingerprint without deciding
+    // whether the attempt is allowed. Entitlement checks run after the claim,
+    // so a business-rule rejection retains the claim instead of erasing it.
+    final tokenMemberId = _tokenMemberIdForFingerprint(tokenId);
     final outcome = _beginOperation(
       operation: RequestOperation.benefitRedemption,
       businessId: businessId,
-      actorKey: memberId,
       idempotencyKey: idempotencyKey,
       payload: <String, Object?>{
+        'tokenId': tokenId,
+        'memberId': tokenMemberId,
         'offerId': offerId,
-        'redemptionReference': redemptionReference,
+        'redemptionReference': reference,
       },
     );
     if (outcome.isReplay) {
@@ -415,24 +430,54 @@ class MockAppRepository
       final row = resultId == null
           ? null
           : _byId(_state.benefitRedemptions, resultId);
-      return row?.reference ?? redemptionReference;
+      return row?.reference ?? reference;
     }
     final claim = outcome.claim!;
+    final txn = _MutationTxn();
 
     try {
+      final verification = await verifyQrToken(
+        tokenId: tokenId,
+        operatorBusinessId: businessId,
+      );
+      if (!verification.identityVerified) {
+        throw StateError(
+          'QR verification failed: ${verification.reasons.join(', ')}',
+        );
+      }
+      final entitlement = verificationSnapshot(
+        _state,
+        verification.memberId,
+        now: DateTime.utc(
+          DateTime.now().year,
+          DateTime.now().month,
+          DateTime.now().day,
+        ),
+      );
+      if (!entitlement.offersEligible) {
+        throw StateError(
+          'Perk eligibility denied: ${entitlement.reasons.join(', ')}',
+        );
+      }
+      final memberId = verification.memberId;
+      final offer = _byId(_state.memberOffers, offerId);
+      if (offer == null || offer.businessId != businessId) {
+        throw StateError('Offer is not authorized for this context');
+      }
+      final entitledTier = _entitledTierId(memberId);
+      if (entitledTier == null || offer.tierId != entitledTier) {
+        throw StateError('OFFER_TIER_NOT_ELIGIBLE');
+      }
+
       final alreadyRedeemed = _state.benefitRedemptions.any(
         (r) =>
             r.outcome == RedemptionOutcome.SUCCEEDED &&
-            r.reference == redemptionReference,
+            r.reference == reference &&
+            r.businessId == businessId &&
+            r.memberId == memberId &&
+            r.offerId == offerId,
       );
       if (alreadyRedeemed) {
-        _recordRejectedRedemption(
-          businessId: businessId,
-          memberId: memberId,
-          offerId: offerId,
-          reference: redemptionReference,
-          idempotencyKey: claim.namespace,
-        );
         throw StateError('REFERENCE_ALREADY_REDEEMED');
       }
 
@@ -446,13 +491,6 @@ class MockAppRepository
           .length;
       final limit = offer.maxRedemptionsPerMember;
       if (limit != null && used >= limit) {
-        _recordRejectedRedemption(
-          businessId: businessId,
-          memberId: memberId,
-          offerId: offerId,
-          reference: redemptionReference,
-          idempotencyKey: claim.namespace,
-        );
         throw StateError('OFFER_REDEMPTION_LIMIT_REACHED');
       }
 
@@ -461,12 +499,12 @@ class MockAppRepository
         businessId: businessId,
         memberId: memberId,
         offerId: offerId,
-        reference: redemptionReference,
+        reference: reference,
         idempotencyKey: claim.namespace,
         outcome: RedemptionOutcome.SUCCEEDED,
         createdAt: _now(),
       );
-      _state.benefitRedemptions.add(redemption);
+      txn.add(_state.benefitRedemptions, redemption);
       _completeClaim(
         claim,
         orderId: null,
@@ -474,6 +512,7 @@ class MockAppRepository
         assessmentId: null,
         resultRef: redemption.id,
       );
+      txn.commit();
       RedactedLogger.info(
         DemoLogEvent.benefitRedeemed,
         LogFields()
@@ -481,41 +520,12 @@ class MockAppRepository
             .operation('DEMO_REDEMPTION')
             .outcome('REDEEMED'),
       );
-      return redemptionReference;
-    } catch (_) {
-      _releaseClaim(claim);
+      return reference;
+    } catch (error) {
+      txn.rollback();
+      _failClaim(claim, error);
       rethrow;
     }
-  }
-
-  /// Retains a rejected attempt for inspection. Rejected rows never count
-  /// toward an allowance and never reserve a reference.
-  void _recordRejectedRedemption({
-    required String businessId,
-    required String memberId,
-    required String offerId,
-    required String reference,
-    required String idempotencyKey,
-  }) {
-    _state.benefitRedemptions.add(
-      BenefitRedemption(
-        id: _nextId(_state.benefitRedemptions, 'redemption'),
-        businessId: businessId,
-        memberId: memberId,
-        offerId: offerId,
-        reference: reference,
-        idempotencyKey: idempotencyKey,
-        outcome: RedemptionOutcome.REJECTED,
-        createdAt: _now(),
-      ),
-    );
-    RedactedLogger.info(
-      DemoLogEvent.benefitRedeemed,
-      LogFields()
-          .business(businessId)
-          .operation('DEMO_REDEMPTION')
-          .outcome('REJECTED'),
-    );
   }
 
   @override
@@ -680,62 +690,70 @@ class MockAppRepository
 
   /// Canonical idempotency namespace.
   ///
-  /// The namespace — not the raw caller key — is the map key. Operation,
-  /// business, actor and key are all part of it, so the same key used by a
-  /// different business, actor or operation addresses a different record and
-  /// cannot collide, be pre-claimed by another party, or replay across scopes.
+  /// The namespace is exactly `(businessId, operation, idempotencyKey)`. It is
+  /// deliberately *not* scoped by actor: the caller's member/operator context is
+  /// part of the request payload and therefore belongs in the fingerprint. Two
+  /// different members presenting the same key to the same business for the same
+  /// operation are the same attempt with a different payload, which is a
+  /// conflict — not two independent operations.
   String _namespace({
     required RequestOperation operation,
     required String businessId,
-    required String? actorKey,
     required String idempotencyKey,
   }) => canonicalFingerprint(<String, Object?>{
-    'operation': operation.name,
     'businessId': businessId,
-    'actor': actorKey ?? 'guest',
+    'operation': operation.name,
     'key': idempotencyKey,
   });
 
-  /// Claims the key or reports a replayable completed record.
+  /// Resolves the claim for this namespace.
   ///
-  /// Claim and result are separate states: a `CLAIMED` record has no result and
-  /// must never be served as a replay, because the attempt that owns it may
-  /// still be in flight.
+  /// - No record: a fresh `CLAIMED` record is created.
+  /// - Completed record, same fingerprint: replayable result.
+  /// - Completed record, different fingerprint: conflict.
+  /// - Claimed record, different fingerprint: conflict.
+  /// - Claimed record, same fingerprint: the same attempt is re-evaluated. A
+  ///   rejected or failed attempt must be retryable, so a retained claim is not
+  ///   an in-progress lock here.
+  ///
+  /// Concurrency note: this mock has no in-flight state beyond the claim record,
+  /// because a capture runs synchronously between claim and completion inside a
+  /// single isolate. A real backend must distinguish "claimed by a live worker"
+  /// from "claimed by a failed attempt" (Gate 2).
   _IdempotencyOutcome _beginOperation({
     required RequestOperation operation,
     required String businessId,
-    required String? actorKey,
     required String idempotencyKey,
     required Map<String, Object?> payload,
   }) {
     final namespace = _namespace(
       operation: operation,
       businessId: businessId,
-      actorKey: actorKey,
       idempotencyKey: idempotencyKey,
     );
     final fingerprint = intentFingerprint(payload);
     final existing = _state.idempotencyKeys[namespace];
-    if (existing != null) {
-      if (existing.status == IdempotencyStatus.CLAIMED) {
-        // A concurrent or abandoned attempt owns this key. Replaying here would
-        // serve a result that does not exist yet.
-        throw StateError('IDEMPOTENCY_IN_PROGRESS');
-      }
-      if (existing.fingerprint != fingerprint) {
-        throw StateError('IDEMPOTENCY_CONFLICT');
-      }
+    if (existing == null) {
+      final claim = IdempotencyRecord(
+        namespace: namespace,
+        operation: operation.name,
+        status: IdempotencyStatus.CLAIMED,
+        fingerprint: fingerprint,
+        createdAt: _now(),
+      );
+      _state.idempotencyKeys[namespace] = claim;
+      return _IdempotencyOutcome.claimed(claim);
+    }
+    if (existing.fingerprint != fingerprint) {
+      throw StateError('IDEMPOTENCY_CONFLICT');
+    }
+    if (existing.status == IdempotencyStatus.COMPLETED) {
       return _IdempotencyOutcome.replay(existing);
     }
-    final claim = IdempotencyRecord(
-      namespace: namespace,
-      operation: operation.name,
-      status: IdempotencyStatus.CLAIMED,
-      fingerprint: fingerprint,
-      createdAt: _now(),
-    );
-    _state.idempotencyKeys[namespace] = claim;
-    return _IdempotencyOutcome.claimed(claim);
+    existing
+      ..attempts += 1
+      ..lastFailure = null;
+    return _IdempotencyOutcome.claimed(existing);
   }
 
   /// Promotes a claim to a completed result. Only completed records are
@@ -753,15 +771,27 @@ class MockAppRepository
       ..paymentId = paymentId
       ..assessmentId = assessmentId
       ..resultRef = resultRef
+      ..lastFailure = null
       ..completedAt = _now();
   }
 
-  /// Drops an unfinished claim so a corrected or retried request can proceed
-  /// instead of being permanently poisoned by an earlier rejection.
-  void _releaseClaim(IdempotencyRecord claim) {
-    if (claim.status == IdempotencyStatus.CLAIMED) {
-      _state.idempotencyKeys.remove(claim.namespace);
-    }
+  /// Records that an attempt ended without a completed result.
+  ///
+  /// The claim is retained deliberately. Deleting it would let a changed payload
+  /// silently reuse the key, and would lose the evidence that the attempt was
+  /// rejected. An identical retry re-evaluates the retained claim; a changed
+  /// payload conflicts.
+  void _failClaim(IdempotencyRecord claim, Object error) {
+    if (claim.status != IdempotencyStatus.CLAIMED) return;
+    claim.lastFailure = _failureCode(error);
+  }
+
+  /// Coarse, typed failure classification. Deliberately not the exception text:
+  /// error messages can carry caller data and must not be persisted verbatim.
+  String _failureCode(Object error) {
+    if (error is StateError) return 'REJECTED';
+    if (error is ArgumentError || error is RangeError) return 'INVALID';
+    return 'FAILED';
   }
 
   TransactionResult _replayResult(IdempotencyRecord completed) =>
@@ -877,9 +907,41 @@ class MockAppRepository
   /// isolate. This is a mock-level property only — it is NOT a concurrency
   /// guarantee and does not replace a database transaction (Gate 2).
   ///
-  /// Everything that can reject the request is validated by the caller *before*
-  /// the claim is taken, so the block below only appends deterministic rows.
+  /// Every append and every in-place field write goes through [_MutationTxn], so
+  /// a failure part-way through (an unbalanced journal, a malformed assessment
+  /// line) rolls the whole capture back instead of leaving an order without a
+  /// payment, or a payment without its allocation. Validation that can reject
+  /// the request already happened in the caller.
   TransactionResult _captureAuthoritative({
+    required IdempotencyRecord claim,
+    required Business business,
+    required String? memberId,
+    required String mode,
+    required String description,
+    required List<QuoteLineInput> authoritativeLines,
+    Order? existingOrder,
+  }) {
+    final txn = _MutationTxn();
+    try {
+      return _materialiseCapture(
+        txn: txn,
+        claim: claim,
+        business: business,
+        memberId: memberId,
+        mode: mode,
+        description: description,
+        authoritativeLines: authoritativeLines,
+        existingOrder: existingOrder,
+      );
+    } catch (error) {
+      txn.rollback();
+      _failClaim(claim, error);
+      rethrow;
+    }
+  }
+
+  TransactionResult _materialiseCapture({
+    required _MutationTxn txn,
     required IdempotencyRecord claim,
     required Business business,
     required String? memberId,
@@ -911,10 +973,11 @@ class MockAppRepository
           currencyCode: business.currencyCode,
         );
     if (existingOrder == null) {
-      _state.orders.add(order);
+      txn.add(_state.orders, order);
       for (var index = 0; index < quote.lines.length; index++) {
         final quoted = quote.lines[index];
-        _state.orderItems.add(
+        txn.add(
+          _state.orderItems,
           OrderItem(
             id: '${order.id}-oi-$index',
             orderId: order.id,
@@ -930,7 +993,11 @@ class MockAppRepository
         );
       }
     }
-    order.orderStatus = 'PAID';
+    final previousOrderStatus = order.orderStatus;
+    txn.mutate(
+      () => order.orderStatus = 'PAID',
+      () => order.orderStatus = previousOrderStatus,
+    );
 
     final payment = Payment(
       id: _nextId(_state.payments, 'pay'),
@@ -956,8 +1023,9 @@ class MockAppRepository
       createdAt: now,
       currencyCode: business.currencyCode,
     );
-    _state.payments.add(payment);
-    _state.paymentAttempts.add(
+    txn.add(_state.payments, payment);
+    txn.add(
+      _state.paymentAttempts,
       PaymentAttempt(
         id: _nextId(_state.paymentAttempts, 'attempt'),
         orderId: order.id,
@@ -972,7 +1040,8 @@ class MockAppRepository
 
     if (mode == 'MODE_1_SPLIT') {
       // Approved lifecycle: capture does NOT settle either beneficiary.
-      _state.paymentAllocations.add(
+      txn.add(
+        _state.paymentAllocations,
         PaymentAllocation(
           id: '${payment.id}-alloc-void',
           paymentId: payment.id,
@@ -985,7 +1054,8 @@ class MockAppRepository
           currencyCode: business.currencyCode,
         ),
       );
-      _state.paymentAllocations.add(
+      txn.add(
+        _state.paymentAllocations,
         PaymentAllocation(
           id: '${payment.id}-alloc-merchant',
           paymentId: payment.id,
@@ -1009,6 +1079,7 @@ class MockAppRepository
             quote.customerPayableMinor,
           ),
         ],
+        txn: txn,
       );
     } else {
       _makeJournal(
@@ -1017,6 +1088,7 @@ class MockAppRepository
         'Merchant Commission Receivable',
         quote.commissionMinor,
         [JournalCredit('Void Commission Revenue', quote.commissionMinor)],
+        txn: txn,
       );
     }
 
@@ -1032,11 +1104,12 @@ class MockAppRepository
       createdAt: now,
       currencyCode: business.currencyCode,
     );
-    _state.commissionAssessments.add(assessment);
+    txn.add(_state.commissionAssessments, assessment);
 
     for (var index = 0; index < quote.lines.length; index++) {
       final quoted = quote.lines[index];
-      _state.commissionAssessmentLines.add(
+      txn.add(
+        _state.commissionAssessmentLines,
         assessmentLineFromMap(
           buildAssessmentLine(
             id: '${assessment.id}-line-$index',
@@ -1058,6 +1131,7 @@ class MockAppRepository
       paymentId: payment.id,
       assessmentId: assessment.id,
     );
+    txn.commit();
     RedactedLogger.info(
       DemoLogEvent.transactionCaptured,
       LogFields()
@@ -1079,77 +1153,84 @@ class MockAppRepository
   Future<TransactionResult> submitCatalogCheckout(
     CatalogCheckoutIntent intent,
   ) async {
-    // 1. Everything that can reject the request is resolved here, before a key
-    //    is claimed, so a rejection never leaves a claim or a partial mutation.
+    // 1. Structural validation first: a malformed request never creates a claim.
+    //    The member/operator context is part of the payload, not the namespace.
     final payload = <String, Object?>{
+      'memberId': intent.memberId,
       'lines': catalogIntentLines(intent),
       'offerId': intent.offerId,
       'currencyAssertion': intent.currencyCode,
       'orderKind': intent.orderKind,
       'existingOrderId': intent.existingOrderId,
     };
-
-    final business = _byId(_state.businesses, intent.businessId);
-    if (business == null || business.status != 'APPROVED') {
-      throw StateError('Only approved partner businesses can transact');
-    }
-    if (intent.currencyCode != null &&
-        intent.currencyCode != business.currencyCode) {
-      throw StateError('Client currency override is not permitted');
-    }
-    if (!CurrencyConfig.isEnabled(business.currencyCode)) {
-      throw StateError('Unsupported currency for transactions');
-    }
-    final member = intent.memberId == null
-        ? null
-        : _byId(_state.members, intent.memberId!);
-    Order? existingOrder;
-    Payment? existingCapture;
-    List<QuoteLineInput> authoritativeLines;
-    if (intent.existingOrderId != null) {
-      existingOrder = _byId(_state.orders, intent.existingOrderId!);
-      if (existingOrder == null) throw ArgumentError('Draft order not found');
-      if (existingOrder.businessId != intent.businessId ||
-          existingOrder.memberId != intent.memberId) {
-        throw StateError(
-          'Retry business/member does not match the existing draft order',
-        );
-      }
-      authoritativeLines = existingOrder.quoteLines;
-      // The frozen quote is authoritative; a retry may never re-price it.
-      final frozen = quoteCart(authoritativeLines);
-      if (toMinor(frozen.customerPayableMinor) !=
-          toMinor(existingOrder.customerPayableMinor)) {
-        throw StateError(
-          'Retry cannot change the frozen customer payable amount',
-        );
-      }
-      existingCapture = _state.payments
-          .cast<Payment?>()
-          .firstWhere(
-            (p) => p?.orderId == existingOrder!.id &&
-                p?.paymentStatus == 'SUCCEEDED',
-            orElse: () => null,
-          );
-    } else {
-      authoritativeLines = _resolveCatalogLines(intent, business, member);
+    if (intent.idempotencyKey.trim().isEmpty) {
+      throw ArgumentError('An idempotency key is required');
     }
 
     // 2. Claim the namespace, or replay a completed result for it.
     final outcome = _beginOperation(
       operation: RequestOperation.catalogCheckout,
       businessId: intent.businessId,
-      actorKey: intent.memberId,
       idempotencyKey: intent.idempotencyKey,
       payload: payload,
     );
     if (outcome.isReplay) return _replayResult(outcome.completed!);
     final claim = outcome.claim!;
 
-    // 3. Materialise. A failure here releases the claim so a corrected retry is
-    //    not permanently poisoned; it cannot roll back rows already appended,
-    //    which is a Gate 2 transactional obligation.
+    // 3. Business validation and materialisation. Every rejection below is a
+    //    property of the claimed attempt: it retains the claim without a
+    //    completed result, and an identical retry re-evaluates it. Cross-process
+    //    durability remains a Gate 2 obligation.
+    late Business business;
+    Order? existingOrder;
+    Payment? existingCapture;
+    late List<QuoteLineInput> authoritativeLines;
     try {
+      final foundBusiness = _byId(_state.businesses, intent.businessId);
+      if (foundBusiness == null || foundBusiness.status != 'APPROVED') {
+        throw StateError('Only approved partner businesses can transact');
+      }
+      business = foundBusiness;
+      if (intent.currencyCode != null &&
+          intent.currencyCode != business.currencyCode) {
+        throw StateError('Client currency override is not permitted');
+      }
+      if (!CurrencyConfig.isEnabled(business.currencyCode)) {
+        throw StateError('Unsupported currency for transactions');
+      }
+      final member = intent.memberId == null
+          ? null
+          : _byId(_state.members, intent.memberId!);
+      if (intent.existingOrderId != null) {
+        existingOrder = _byId(_state.orders, intent.existingOrderId!);
+        if (existingOrder == null) {
+          throw ArgumentError('Draft order not found');
+        }
+        if (existingOrder.businessId != intent.businessId ||
+            existingOrder.memberId != intent.memberId) {
+          throw StateError(
+            'Retry business/member does not match the existing draft order',
+          );
+        }
+        authoritativeLines = existingOrder.quoteLines;
+        // The frozen quote is authoritative; a retry may never re-price it.
+        final frozen = quoteCart(authoritativeLines);
+        if (toMinor(frozen.customerPayableMinor) !=
+            toMinor(existingOrder.customerPayableMinor)) {
+          throw StateError(
+            'Retry cannot change the frozen customer payable amount',
+          );
+        }
+        existingCapture = _state.payments.cast<Payment?>().firstWhere(
+          (p) =>
+              p?.orderId == existingOrder!.id &&
+              p?.paymentStatus == 'SUCCEEDED',
+          orElse: () => null,
+        );
+      } else {
+        authoritativeLines = _resolveCatalogLines(intent, business, member);
+      }
+
       if (existingCapture != null) {
         final assessment = _state.commissionAssessments
             .cast<CommissionAssessment?>()
@@ -1180,8 +1261,8 @@ class MockAppRepository
         authoritativeLines: authoritativeLines,
         existingOrder: existingOrder,
       );
-    } catch (_) {
-      _releaseClaim(claim);
+    } catch (error) {
+      _failClaim(claim, error);
       rethrow;
     }
   }
@@ -1190,53 +1271,65 @@ class MockAppRepository
   Future<TransactionResult> submitMerchantAttestedSale(
     MerchantAttestedSaleIntent intent,
   ) async {
+    // Structural validation first: a malformed request never creates a claim.
     final payload = <String, Object?>{
+      'memberId': intent.memberId,
       'amountMinor': intent.amountMinor,
       'reference': intent.reference,
       'currencyAssertion': intent.currencyCode,
     };
+    if (intent.idempotencyKey.trim().isEmpty) {
+      throw ArgumentError('An idempotency key is required');
+    }
 
-    final business = _byId(_state.businesses, intent.businessId);
-    if (business == null || business.status != 'APPROVED') {
-      throw StateError('Only approved partner businesses can transact');
-    }
-    if (intent.currencyCode != null &&
-        intent.currencyCode != business.currencyCode) {
-      throw StateError('Client currency override is not permitted');
-    }
-    if (!CurrencyConfig.isEnabled(business.currencyCode)) {
-      throw StateError('Unsupported currency for transactions');
-    }
+    // An unparseable amount is malformed input, not a business decision, so it
+    // is rejected before any claim exists. A non-positive amount is evaluated
+    // after the claim like the other business rules.
     final amount = toMinor(intent.amountMinor);
-    if (amount <= BigInt.zero) {
-      throw RangeError('Attested amount must be greater than zero');
-    }
-    final rate = resolveCommissionRate(
-      partnerOverrideBps: business.customCommissionRateBps,
-      globalDefaultBps: _state.config.globalDefaultRateBps,
-    );
-    final authoritativeLines = [
-      QuoteLineInput(
-        itemNameSnapshot: 'Quick Charge (ad-hoc)',
-        quantity: '1',
-        unitPriceMinor: amount.toString(),
-        lineDiscountMinor: '0',
-        rateBpsSnapshot: rate.rateBps,
-        rateSourceSnapshot: rate.rateSource,
-        currencyCode: business.currencyCode,
-      ),
-    ];
 
     final outcome = _beginOperation(
       operation: RequestOperation.merchantAttestedSale,
       businessId: intent.businessId,
-      actorKey: intent.memberId,
       idempotencyKey: intent.idempotencyKey,
       payload: payload,
     );
     if (outcome.isReplay) return _replayResult(outcome.completed!);
     final claim = outcome.claim!;
+
+    late Business business;
+    late List<QuoteLineInput> authoritativeLines;
     try {
+      final foundBusiness = _byId(_state.businesses, intent.businessId);
+      if (foundBusiness == null || foundBusiness.status != 'APPROVED') {
+        throw StateError('Only approved partner businesses can transact');
+      }
+      business = foundBusiness;
+      if (intent.currencyCode != null &&
+          intent.currencyCode != business.currencyCode) {
+        throw StateError('Client currency override is not permitted');
+      }
+      if (!CurrencyConfig.isEnabled(business.currencyCode)) {
+        throw StateError('Unsupported currency for transactions');
+      }
+      if (amount <= BigInt.zero) {
+        throw RangeError('Attested amount must be greater than zero');
+      }
+      final rate = resolveCommissionRate(
+        partnerOverrideBps: business.customCommissionRateBps,
+        globalDefaultBps: _state.config.globalDefaultRateBps,
+      );
+      authoritativeLines = [
+        QuoteLineInput(
+          itemNameSnapshot: 'Quick Charge (ad-hoc)',
+          quantity: '1',
+          unitPriceMinor: amount.toString(),
+          lineDiscountMinor: '0',
+          rateBpsSnapshot: rate.rateBps,
+          rateSourceSnapshot: rate.rateSource,
+          currencyCode: business.currencyCode,
+        ),
+      ];
+
       return _captureAuthoritative(
         claim: claim,
         business: business,
@@ -1247,8 +1340,8 @@ class MockAppRepository
             : intent.reference,
         authoritativeLines: authoritativeLines,
       );
-    } catch (_) {
-      _releaseClaim(claim);
+    } catch (error) {
+      _failClaim(claim, error);
       rethrow;
     }
   }
@@ -2116,7 +2209,7 @@ class MockAppRepository
 }
 
 /// Result of beginning an idempotent operation: either a completed record to
-/// replay, or a fresh claim the caller must complete or release.
+/// replay, or a claim the caller must complete or fail.
 class _IdempotencyOutcome {
   _IdempotencyOutcome.replay(IdempotencyRecord record)
     : completed = record,
@@ -2130,4 +2223,42 @@ class _IdempotencyOutcome {
   final IdempotencyRecord? claim;
 
   bool get isReplay => completed != null;
+}
+
+/// Minimal in-memory transaction for one repository operation.
+///
+/// Mutations are applied immediately and an inverse is recorded, so code inside
+/// the transaction keeps reading its own writes (staging a list append would hide
+/// the row from the very next query). [rollback] replays the inverses in reverse
+/// order, which restores every list and every mutated field.
+///
+/// This makes a single mock operation atomic against exceptions. It is NOT a
+/// database transaction: it offers no isolation between concurrent operations and
+/// no durability. Those remain Gate 2 obligations.
+class _MutationTxn {
+  final List<void Function()> _undo = <void Function()>[];
+
+  /// Appends [value] and records its removal as the inverse. Entities do not
+  /// override `==`, so removal is by identity and cannot delete a lookalike row.
+  void add<T>(List<T> list, T value) {
+    list.add(value);
+    _undo.add(() => list.remove(value));
+  }
+
+  /// Applies a field write and records the previous value as the inverse.
+  void mutate(void Function() apply, void Function() revert) {
+    apply();
+    _undo.add(revert);
+  }
+
+  /// Accepts every recorded mutation.
+  void commit() => _undo.clear();
+
+  /// Reverts every recorded mutation, most recent first.
+  void rollback() {
+    for (var index = _undo.length - 1; index >= 0; index--) {
+      _undo[index]();
+    }
+    _undo.clear();
+  }
 }

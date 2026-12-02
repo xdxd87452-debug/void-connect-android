@@ -81,7 +81,10 @@ class MemberHomeScreen extends StatelessWidget {
                     .map(
                       (o) => InfoRow(
                         '${o.displayId} · ${o.orderStatus.replaceAll('_', ' ')}',
-                        formatMoney(o.customerPayableMinor, CurrencyConfig.of(o.currencyCode)),
+                        formatMoney(
+                          o.customerPayableMinor,
+                          CurrencyConfig.of(o.currencyCode),
+                        ),
                       ),
                     )
                     .toList(),
@@ -310,7 +313,10 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                   .map(
                     (c) => InfoRow(
                       '${c.itemNameSnapshot} × ${c.quantity}',
-                      formatMoney(c.unitPriceMinor, CurrencyConfig.of(c.currencyCode)),
+                      formatMoney(
+                        c.unitPriceMinor,
+                        CurrencyConfig.of(c.currencyCode),
+                      ),
                     ),
                   )
                   .toList(),
@@ -397,7 +403,11 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                     );
                   }
                   if (context.mounted) {
-                    _showReceipt(context, result.order, payment: result.payment);
+                    _showReceipt(
+                      context,
+                      result.order,
+                      payment: result.payment,
+                    );
                   }
                 } catch (_) {
                   // The controller has already published a typed message that
@@ -453,7 +463,9 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
               'Payable',
               formatMoney(
                 order?.customerPayableMinor ?? '0',
-                CurrencyConfig.of(order?.currencyCode ?? CurrencyConfig.vnd.code),
+                CurrencyConfig.of(
+                  order?.currencyCode ?? CurrencyConfig.vnd.code,
+                ),
               ),
             ),
             InfoRow('Status', order?.orderStatus ?? '—'),

@@ -23,6 +23,7 @@ abstract class AppRepository {
     required String tokenId,
     String? operatorBusinessId,
   });
+
   /// Redeems one offer for one member. The offer is identified explicitly so
   /// the offer-scoped allowance can be enforced; the reference is the merchant
   /// receipt and may back at most one successful redemption; the idempotency

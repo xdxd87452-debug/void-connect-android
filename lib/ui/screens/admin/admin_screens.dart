@@ -84,7 +84,10 @@ class AdminOverviewScreen extends StatelessWidget {
         label: 'Open merchant credits',
         value: money(m.openMerchantCreditsMinor),
       ),
-      MetricCard(label: 'Net exposure', value: money(m.netReceivableExposureMinor)),
+      MetricCard(
+        label: 'Net exposure',
+        value: money(m.netReceivableExposureMinor),
+      ),
       MetricCard(
         label: 'Residual credit liability',
         value: money(m.residualCreditLiabilityMinor),

@@ -369,7 +369,13 @@ void main() {
     final result = await refundLine(repo, created.payment.id, '40000');
     expect(result.refund.totalCommissionReversedMinor, '4000');
     expect(created.assessment.commissionStatus, 'PARTIALLY_REVERSED');
-    expect(computeAdminMetrics(repo.snapshot, currencyCode: 'VND').outstandingReceivables, '9333');
+    expect(
+      computeAdminMetrics(
+        repo.snapshot,
+        currencyCode: 'VND',
+      ).outstandingReceivables,
+      '9333',
+    );
     final invoice = await repo.generateInvoice('biz-kanso', [
       created.assessment.id,
     ]);

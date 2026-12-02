@@ -133,7 +133,7 @@ void main() {
     );
   });
 
-  test('idempotency namespaces isolate actor and business', () async {
+  test('idempotency namespaces isolate business and operation, not actor', () async {
     final repo = MockAppRepository();
     final ordersBefore = repo.snapshot.orders.length;
     Future<TransactionResult> sell(String businessId, String memberId) =>
@@ -143,26 +143,35 @@ void main() {
             businessId: businessId,
             memberId: memberId,
             amountMinor: '100000',
-            reference: 'alex kanso',
+            reference: 'shared reference',
           ),
         );
 
     final alexKanso = await sell('biz-kanso', 'mem-alex');
-    // Same key, different actor: a separate namespace, so an independent sale
-    // rather than a conflict. One party can never pre-claim another's key.
-    final mayaKanso = await sell('biz-kanso', 'mem-maya');
-    // Same key, different business: likewise independent.
+    // Same key, different business: a different namespace, so an independent
+    // sale. One business can never pre-claim another business's key.
     final alexNorthstar = await sell('biz-northstar', 'mem-alex');
-
-    expect(alexKanso.order!.id, isNot(mayaKanso.order!.id));
     expect(alexKanso.order!.id, isNot(alexNorthstar.order!.id));
-    expect(repo.snapshot.orders.length, ordersBefore + 3);
+    expect(repo.snapshot.orders.length, ordersBefore + 2);
+
+    // Same key, same business, different member: the namespace is identical
+    // because the actor is NOT part of it. The member lives in the fingerprint,
+    // so this is a changed payload for the same attempt — a conflict.
+    await expectLater(
+      sell('biz-kanso', 'mem-maya'),
+      throwsA(
+        predicate<Object?>(
+          (e) => e.toString().contains('IDEMPOTENCY_CONFLICT'),
+        ),
+      ),
+    );
+    expect(repo.snapshot.orders.length, ordersBefore + 2);
 
     // Within a single namespace the same key and payload still replays.
     final replay = await sell('biz-kanso', 'mem-alex');
     expect(replay.reused, isTrue);
     expect(replay.order!.id, alexKanso.order!.id);
-    expect(repo.snapshot.orders.length, ordersBefore + 3);
+    expect(repo.snapshot.orders.length, ordersBefore + 2);
   });
 
   test('unauthorized and duplicate settlement events are rejected', () async {
